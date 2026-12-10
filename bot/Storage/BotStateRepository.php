@@ -510,6 +510,95 @@ final class BotStateRepository
         $stmt->execute([':key' => $key]);
     }
 
+    public function initJobControl(
+        string $jobId,
+        int $userId,
+        int $chatId,
+        int $messageId,
+        int $total,
+        string $lang
+    ): void {
+        $safe = preg_replace('/[^a-f0-9]/', '', $jobId);
+        if ($safe === '') {
+            return;
+        }
+        $payload = json_encode([
+            'user_id' => $userId,
+            'chat_id' => $chatId,
+            'message_id' => $messageId,
+            'added' => 0,
+            'total' => $total,
+            'lang' => $lang,
+            'state' => 'running',
+            'updated_at' => time(),
+        ], JSON_UNESCAPED_SLASHES) ?: '{}';
+        $this->setSetting('job_ctrl_' . $safe, $payload);
+    }
+
+    public function updateJobControlMessage(string $jobId, int $messageId): void
+    {
+        $ctrl = $this->getJobControl($jobId);
+        if ($ctrl === null) {
+            return;
+        }
+        $ctrl['message_id'] = $messageId;
+        $ctrl['updated_at'] = time();
+        $this->setSetting('job_ctrl_' . $jobId, json_encode($ctrl, JSON_UNESCAPED_SLASHES) ?: '{}');
+    }
+
+    public function updateJobControlProgress(string $jobId, int $added, int $total): void
+    {
+        $ctrl = $this->getJobControl($jobId);
+        if ($ctrl === null) {
+            return;
+        }
+        $ctrl['added'] = $added;
+        $ctrl['total'] = $total;
+        $ctrl['updated_at'] = time();
+        $this->setSetting('job_ctrl_' . $jobId, json_encode($ctrl, JSON_UNESCAPED_SLASHES) ?: '{}');
+    }
+
+    /** @return array<string, mixed>|null */
+    public function setJobControlState(string $jobId, int $userId, string $state): ?array
+    {
+        $ctrl = $this->getJobControl($jobId);
+        if ($ctrl === null || (int) ($ctrl['user_id'] ?? 0) !== $userId) {
+            return null;
+        }
+        if (!in_array($state, ['running', 'paused', 'stopped'], true)) {
+            return null;
+        }
+        $ctrl['state'] = $state;
+        $ctrl['updated_at'] = time();
+        $this->setSetting('job_ctrl_' . $jobId, json_encode($ctrl, JSON_UNESCAPED_SLASHES) ?: '{}');
+        return $ctrl;
+    }
+
+    /** @return array<string, mixed>|null */
+    public function getJobControl(string $jobId): ?array
+    {
+        $safe = preg_replace('/[^a-f0-9]/', '', $jobId);
+        if ($safe === '' || $safe !== $jobId) {
+            return null;
+        }
+        $raw = $this->getSetting('job_ctrl_' . $safe);
+        if ($raw === null || $raw === '') {
+            return null;
+        }
+        $decoded = json_decode($raw, true);
+        return is_array($decoded) ? $decoded : null;
+    }
+
+    public function clearJobControl(string $jobId): void
+    {
+        $safe = preg_replace('/[^a-f0-9]/', '', $jobId);
+        if ($safe === '') {
+            return;
+        }
+        $stmt = $this->db->pdo()->prepare('DELETE FROM settings WHERE key_name = :key');
+        $stmt->execute([':key' => 'job_ctrl_' . $safe]);
+    }
+
     private function getSetting(string $key): ?string
     {
         $stmt = $this->db->pdo()->prepare('SELECT value_text FROM settings WHERE key_name = :key');

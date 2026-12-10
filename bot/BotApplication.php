@@ -100,6 +100,7 @@ final class BotApplication
             }
         }
 
+        $this->userFlow->ensureBackgroundMonitor($userId, $chatId, $lang);
         $this->api->answerCallbackQuery($callbackId);
         $this->userFlow->handleCallback($callback, $data, $userId, $chatId, $messageId, $lang);
     }
@@ -154,6 +155,8 @@ final class BotApplication
                 return;
             }
         }
+
+        $this->userFlow->ensureBackgroundMonitor($userId, $chatId, $lang);
 
         if ($command !== null) {
             $this->state->clearUserState($userId);

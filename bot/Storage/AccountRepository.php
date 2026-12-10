@@ -152,7 +152,8 @@ final class AccountRepository
      */
     public function listDueAccounts(int $intervalSeconds = 30, ?int $onlyUserId = null): array
     {
-        $cutoff = time() - max(1, $intervalSeconds);
+        $effectiveInterval = max(1, $intervalSeconds > 1 ? $intervalSeconds - 1 : $intervalSeconds);
+        $cutoff = time() - $effectiveInterval;
         $sql = 'SELECT user_id, phone, label, status, last_checked_at
                 FROM accounts
                 WHERE monitor_enabled = 1 AND notified_logout = 0 AND last_checked_at <= :cutoff';
@@ -188,7 +189,8 @@ final class AccountRepository
     {
         $phone = self::sanitizePhone($phone);
         $ts = $now ?? time();
-        $cutoff = $ts - max(1, $intervalSeconds);
+        $effectiveInterval = max(1, $intervalSeconds > 1 ? $intervalSeconds - 1 : $intervalSeconds);
+        $cutoff = $ts - $effectiveInterval;
 
         $stmt = $this->db->pdo()->prepare(
             'UPDATE accounts

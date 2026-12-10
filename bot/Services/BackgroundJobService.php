@@ -86,6 +86,11 @@ final class BackgroundJobService
         return true;
     }
 
+    public function canRunBackgroundWorkers(): bool
+    {
+        return PHP_SAPI !== 'cli' && $this->canSpawnCliWorker();
+    }
+
     public function runJob(string $jobId): void
     {
         @ignore_user_abort(true);
@@ -101,7 +106,7 @@ final class BackgroundJobService
             if ($type === 'extract') {
                 $this->executeExtract($job);
             } elseif ($type === 'add_members') {
-                $this->executeAddMembers($job);
+                $this->executeAddMembers($jobId, $job);
             } elseif ($type === 'session_monitor') {
                 $this->executeSessionMonitor($jobId, $job);
             }
@@ -125,6 +130,7 @@ final class BackgroundJobService
         $maxCycles = 720; // 6 hours at 30s intervals, then cleanly hand off to a fresh worker
         try {
             for ($cycle = 0; $cycle < $maxCycles; $cycle++) {
+                $startedAt = time();
                 if (!$this->accounts->hasActiveMonitorTargets($userId)) {
                     break;
                 }
@@ -141,7 +147,9 @@ final class BackgroundJobService
                     break;
                 }
 
-                sleep(SessionMonitorService::CHECK_INTERVAL_SECONDS);
+                $elapsed = time() - $startedAt;
+                $sleepSeconds = max(1, SessionMonitorService::CHECK_INTERVAL_SECONDS - $elapsed);
+                sleep($sleepSeconds);
             }
 
             if ($this->accounts->hasActiveMonitorTargets($userId) && $this->canSpawnCliWorker()) {
@@ -242,7 +250,7 @@ final class BackgroundJobService
     }
 
     /** @param array<string, mixed> $job */
-    private function executeAddMembers(array $job): void
+    private function executeAddMembers(string $jobId, array $job): void
     {
         $chatId = (int) $job['chat_id'];
         $userId = (int) ($job['user_id'] ?? $chatId);
@@ -250,26 +258,21 @@ final class BackgroundJobService
         $sessionPath = (string) $job['session_path'];
         $target = (string) $job['target'];
         $delay = max(0, (int) ($job['delay'] ?? 5));
-        $memberRefs = is_array($job['members'] ?? null) ? $job['members'] : [];
+        $rawRefs = is_array($job['members'] ?? null) ? $job['members'] : [];
         $sourceTarget = trim((string) ($job['source_target'] ?? ''));
-
-        $initialText = $this->translator->get('add_members_running', $lang, [
-            'target' => $target,
-            'bar' => str_repeat('░', 10),
-            'percent' => 0,
-        ]);
         $messageId = (int) ($job['progress_message_id'] ?? 0);
-        if ($messageId > 0) {
-            $this->safeEditMessageText($chatId, $messageId, $initialText);
-        } else {
-            $sent = $this->api->sendMessage($chatId, $initialText);
-            $messageId = (int) ($sent['result']['message_id'] ?? 0);
+
+        $memberRefs = [];
+        foreach ($rawRefs as $row) {
+            if (is_array($row) && !empty($row['is_bot'])) {
+                continue;
+            }
+            $memberRefs[] = $row;
         }
-        $lastBucket = 0;
 
         try {
             // If a source group/channel was provided instead of pre-loaded CSV/extracted members,
-            // scrape it asynchronously here (capturing access_hash) before starting additions.
+            // scrape it silently here (capturing access_hash) so no extra chatter message appears.
             if ($memberRefs === [] && $sourceTarget !== '') {
                 $extracted = $this->mtproto->extractMembers(
                     $sessionPath,
@@ -308,25 +311,47 @@ final class BackgroundJobService
                 return;
             }
 
+            $total = count($memberRefs);
+            $counterText = $this->translator->get('add_counter_running', $lang, [
+                'added' => 0,
+                'total' => $total,
+            ]);
+            $ctrlMarkup = $this->buildAddControlKeyboard($jobId, $lang, false);
+
+            if ($messageId > 0) {
+                $this->safeEditMessageText($chatId, $messageId, $counterText, $ctrlMarkup);
+            } else {
+                $sent = $this->api->sendMessage($chatId, $counterText, $ctrlMarkup);
+                $messageId = (int) ($sent['result']['message_id'] ?? 0);
+            }
+
+            $this->state->initJobControl($jobId, $userId, $chatId, $messageId, $total, $lang);
+
             $result = $this->mtproto->addMembers(
                 $sessionPath,
                 $target,
                 $memberRefs,
                 $delay,
-                function (int $percent) use ($chatId, $messageId, $lang, $target, &$lastBucket): void {
-                    $bucket = (int) (floor($percent / 10) * 10);
-                    if ($bucket > $lastBucket && $messageId > 0) {
-                        $lastBucket = $bucket;
-                        $filled = (int) floor($bucket / 10);
-                        $barOnly = str_repeat('█', $filled) . str_repeat('░', 10 - $filled);
-                        $text = $this->translator->get('add_members_running', $lang, [
-                            'target' => $target,
-                            'bar' => $barOnly,
-                            'percent' => $bucket,
-                        ]);
-                        $this->safeEditMessageText($chatId, $messageId, $text);
+                function (int $added, int $totalCount) use ($jobId, $chatId, $messageId, $lang): void {
+                    $this->state->updateJobControlProgress($jobId, $added, $totalCount);
+                    if ($messageId <= 0) {
+                        return;
                     }
-                }
+                    $ctrl = $this->state->getJobControl($jobId);
+                    $ctrlState = (string) ($ctrl['state'] ?? 'running');
+                    if ($ctrlState === 'stopped') {
+                        return;
+                    }
+                    $isPaused = $ctrlState === 'paused';
+                    $text = $this->translator->get(
+                        $isPaused ? 'add_counter_paused' : 'add_counter_running',
+                        $lang,
+                        ['added' => $added, 'total' => $totalCount]
+                    );
+                    $markup = $this->buildAddControlKeyboard($jobId, $lang, $isPaused);
+                    $this->safeEditMessageText($chatId, $messageId, $text, $markup);
+                },
+                fn(): string => (string) ($this->state->getJobControl($jobId)['state'] ?? 'running')
             );
 
             $doneText = $this->translator->get('add_members_finished', $lang, [
@@ -337,7 +362,9 @@ final class BackgroundJobService
                 'failed' => $result['failed'],
             ]);
 
-            if (!empty($result['stopped_reason'])) {
+            if (($result['stopped_reason'] ?? null) === 'USER_STOPPED') {
+                $doneText .= $this->translator->get('add_members_stopped_by_user', $lang);
+            } elseif (!empty($result['stopped_reason'])) {
                 $doneText .= $this->translator->get('add_members_stopped_reason', $lang, [
                     'reason' => (string) $result['stopped_reason'],
                 ]);
@@ -364,7 +391,22 @@ final class BackgroundJobService
             } else {
                 $this->api->sendMessage($chatId, $errText, $menuMarkup);
             }
+        } finally {
+            $this->state->clearJobControl($jobId);
         }
+    }
+
+    /** @return array<string, mixed> */
+    private function buildAddControlKeyboard(string $jobId, string $lang, bool $isPaused): array
+    {
+        $toggleBtn = $isPaused
+            ? InlineKeyboard::button($this->translator->get('btn_resume', $lang), 'add_ctrl:resume:' . $jobId)
+            : InlineKeyboard::button($this->translator->get('btn_pause', $lang), 'add_ctrl:pause:' . $jobId);
+        $stopBtn = InlineKeyboard::button($this->translator->get('btn_stop', $lang), 'add_ctrl:stop:' . $jobId);
+
+        return InlineKeyboard::make([
+            [$toggleBtn, $stopBtn],
+        ]);
     }
 
     /** @param array<string, mixed>|null $replyMarkup */
@@ -406,10 +448,10 @@ final class BackgroundJobService
     private function spawnCliWorker(string $jobId): void
     {
         $workerScript = $this->config->baseDir . DIRECTORY_SEPARATOR . 'worker.php';
-        $cmd = escapeshellarg($this->config->phpBinary)
+        $cmd = 'nohup ' . escapeshellarg($this->config->phpBinary)
             . ' ' . escapeshellarg($workerScript)
             . ' ' . escapeshellarg($jobId)
-            . ' > /dev/null 2>&1 &';
+            . ' < /dev/null > /dev/null 2>&1 &';
         @exec($cmd);
     }
 
@@ -419,6 +461,16 @@ final class BackgroundJobService
             return false;
         }
         $disabled = (string) ini_get('disable_functions');
-        return !str_contains($disabled, 'exec');
+        if (str_contains($disabled, 'exec')) {
+            return false;
+        }
+        $bin = $this->config->phpBinary;
+        if ($bin === '' || str_contains($bin, 'php-fpm')) {
+            return false;
+        }
+        if (str_starts_with($bin, '/') && (!@is_file($bin) || !@is_executable($bin))) {
+            return false;
+        }
+        return true;
     }
 }

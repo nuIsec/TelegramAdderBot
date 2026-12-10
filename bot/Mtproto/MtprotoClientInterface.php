@@ -58,11 +58,13 @@ interface MtprotoClientInterface
     public function extractMembers(string $sessionPath, string $target, callable $onProgress): array;
 
     /**
-     * Adds user targets (user_id + access_hash or @username) to the target group or channel
-     * with a configurable delay in seconds and detailed Telegram RPC error tracking.
+     * Adds user targets (user_id + access_hash or @username) directly to the target group or channel
+     * via the MTProto user account (never sending DMs or join-request links) with configurable delays
+     * and live Pause/Stop control.
      *
      * @param array<int, int|string|array{user_id?: int|string|null, access_hash?: int|string|null, username?: ?string, is_bot?: bool}> $memberRefs
-     * @param callable(int, int, int): void $onProgress
+     * @param callable(int, int): void $onProgress Called whenever a member is successfully added: ($addedCount, $totalCount)
+     * @param (callable(): string)|null $controlChecker Returns 'running', 'paused', or 'stopped'
      * @return array{
      *   added: int,
      *   already_in: int,
@@ -76,6 +78,7 @@ interface MtprotoClientInterface
         string $target,
         array $memberRefs,
         int $delaySeconds,
-        callable $onProgress
+        callable $onProgress,
+        ?callable $controlChecker = null
     ): array;
 }

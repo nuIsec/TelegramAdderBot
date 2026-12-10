@@ -69,6 +69,8 @@ final class SessionMonitorService
             ];
         }
 
+        $prevAccount = $this->accounts->getAccount($userId, $phone);
+        $prevStatus = (string) ($prevAccount['status'] ?? 'active');
         $sessionPath = $this->accounts->sessionPath($userId, $phone);
 
         try {
@@ -125,16 +127,23 @@ final class SessionMonitorService
                 ];
             }
 
-            error_log('[TelegramAdderBot:session_verify] ' . get_class($e) . ': ' . $e->getMessage());
+            $sanitizedError = ErrorSanitizer::forUser($e, 'session_verify');
+            $this->accounts->updateAccountSessionStatus($userId, $phone, 'disconnected', false, $now);
+
+            $notifiedDisconnected = false;
+            if ($notifyOnLogout && $prevStatus !== 'disconnected' && $prevStatus !== 'logged_out') {
+                $this->sendDisconnectedNotification($userId, $phone, $sanitizedError, $lang);
+                $notifiedDisconnected = true;
+            }
 
             return [
                 'phone' => $phone,
-                'status' => 'error',
+                'status' => 'disconnected',
                 'label' => $phone,
                 'username' => null,
                 'checked_at' => $now,
-                'notified' => false,
-                'error' => ErrorSanitizer::forUser($e, 'session_verify'),
+                'notified' => $notifiedDisconnected,
+                'error' => $sanitizedError,
             ];
         }
     }
@@ -237,9 +246,34 @@ final class SessionMonitorService
         }
     }
 
+    private function sendDisconnectedNotification(int $userId, string $phone, string $error, ?string $lang = null): void
+    {
+        $resolvedLang = $lang ?? $this->state->getUserLanguage($userId);
+        $text = $this->translator->get('session_disconnected_alert', $resolvedLang, [
+            'phone' => $phone,
+            'error' => $error,
+        ]);
+        $markup = InlineKeyboard::make([
+            [
+                InlineKeyboard::button($this->translator->get('btn_accounts', $resolvedLang), 'menu:accounts'),
+                InlineKeyboard::button($this->translator->get('btn_add_account', $resolvedLang), 'menu:add_account'),
+            ],
+            [
+                InlineKeyboard::button($this->translator->get('btn_main_menu', $resolvedLang), 'menu:home'),
+            ],
+        ]);
+
+        try {
+            $this->api->sendMessage($userId, $text, $markup);
+        } catch (Throwable $e) {
+            error_log('[TelegramAdderBot:disconnected_notify] ' . $e->getMessage());
+        }
+    }
+
     private function isLoggedOutException(Throwable $e): bool
     {
-        $haystack = strtoupper($e->getMessage());
+        $rpc = $e instanceof \danog\MadelineProto\RPCErrorException ? (string) $e->rpc : '';
+        $haystack = strtoupper($rpc . ' ' . $e->getMessage());
         $codes = [
             'AUTH_KEY_UNREGISTERED',
             'AUTH_KEY_INVALID',
@@ -247,9 +281,15 @@ final class SessionMonitorService
             'AUTH_KEY_PERM_EMPTY',
             'SESSION_REVOKED',
             'SESSION_EXPIRED',
+            'SESSION_PASSWORD_NEEDED',
             'USER_DEACTIVATED',
             'USER_DEACTIVATED_BAN',
+            'PHONE_NUMBER_BANNED',
+            'UNAUTHORIZED',
             'NOT AUTHORIZED',
+            'NOT LOGGED IN',
+            'THIS SESSION WAS LOGGED OUT',
+            'SAVED SESSION IS NOT AUTHORIZED',
         ];
 
         foreach ($codes as $code) {

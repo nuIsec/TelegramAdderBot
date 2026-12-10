@@ -61,6 +61,16 @@ final class ErrorSanitizer
         if (str_contains($raw, 'AUTH_KEY_UNREGISTERED') || str_contains($raw, 'SESSION_REVOKED')) {
             return 'Session expired or revoked. Please re-add this account.';
         }
+        if (
+            str_contains($lower, 'ipc')
+            || str_contains($lower, 'stream')
+            || str_contains($lower, 'closed')
+            || str_contains($lower, 'connection')
+            || str_contains($lower, 'timed out')
+            || str_contains($lower, 'disconnected')
+        ) {
+            return 'Session connection interrupted or disconnected.';
+        }
 
         if ($raw === '') {
             return 'Unexpected error. Please try again.';

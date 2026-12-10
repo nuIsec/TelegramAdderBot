@@ -78,7 +78,7 @@ final class Config
         $exportsPath = self::resolvePath($baseDir, self::env('EXPORTS_PATH', 'storage/exports'));
         $storagePath = self::resolvePath($baseDir, self::env('STORAGE_PATH', 'storage/state'));
         $webhookSecret = self::env('WEBHOOK_SECRET');
-        $phpBinary = self::env('PHP_BINARY', 'php');
+        $phpBinary = self::resolvePhpCliBinary(self::env('PHP_BINARY'));
 
         $dbHost = self::env('DB_HOST', '127.0.0.1');
         $dbPortRaw = self::env('DB_PORT', '3306');
@@ -104,7 +104,7 @@ final class Config
             exportsPath: $exportsPath,
             storagePath: $storagePath,
             webhookSecret: $webhookSecret,
-            phpBinary: $phpBinary !== '' ? $phpBinary : 'php',
+            phpBinary: $phpBinary,
             dbHost: $dbHost !== '' ? $dbHost : '127.0.0.1',
             dbPort: $dbPort > 0 ? $dbPort : 3306,
             dbDatabase: $dbDatabase,
@@ -113,6 +113,34 @@ final class Config
             dbCharset: $dbCharset !== '' ? $dbCharset : 'utf8mb4',
             dbEncryptionKey: $dbEncryptionKey,
         );
+    }
+
+    private static function resolvePhpCliBinary(string $configured): string
+    {
+        if ($configured !== '' && $configured !== 'php') {
+            return $configured;
+        }
+
+        if (PHP_SAPI === 'cli' && defined('PHP_BINARY') && is_string(PHP_BINARY) && PHP_BINARY !== '') {
+            return PHP_BINARY;
+        }
+
+        $candidates = [
+            '/usr/alwaysdata/php/8.6/bin/php',
+            '/usr/alwaysdata/php/8.5/bin/php',
+            '/usr/alwaysdata/php/8.4/bin/php',
+            rtrim(PHP_BINDIR, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'php',
+            '/usr/local/bin/php',
+            '/usr/bin/php',
+        ];
+
+        foreach ($candidates as $candidate) {
+            if ($candidate !== '' && !str_contains($candidate, 'php-fpm') && @is_file($candidate) && @is_executable($candidate)) {
+                return $candidate;
+            }
+        }
+
+        return 'php';
     }
 
     public function isAdmin(int $userId): bool

@@ -25,7 +25,7 @@ final class Connection
     public function pdo(): PDO
     {
         $now = time();
-        if ($this->pdo !== null && ($now - $this->lastUsedAt) >= 30) {
+        if ($this->pdo !== null && ($now - $this->lastUsedAt) >= 15) {
             try {
                 $this->pdo->query('SELECT 1');
             } catch (Throwable $e) {

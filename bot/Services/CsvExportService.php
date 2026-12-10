@@ -232,7 +232,7 @@ final class CsvExportService
             $norm = strtolower(trim((string) $rawHeader));
             $norm = str_replace(['-', ' '], '_', $norm);
 
-            if (in_array($norm, ['user_id', 'userid', 'id'], true)) {
+            if (in_array($norm, ['user_id', 'user_ids', 'userid', 'id', 'uid', 'telegram_id'], true)) {
                 $map['user_id'] = (int) $idx;
             } elseif (in_array($norm, ['access_hash', 'accesshash', 'hash'], true)) {
                 $map['access_hash'] = (int) $idx;

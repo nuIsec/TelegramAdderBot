@@ -77,6 +77,13 @@ final class UserFlowHandler
         }
     }
 
+    public function ensureBackgroundMonitor(int $userId, int $chatId, string $lang): void
+    {
+        if ($this->accounts->hasActiveMonitorTargets($userId)) {
+            $this->jobs->ensureSessionMonitorRunning($userId, $chatId, $lang);
+        }
+    }
+
     public function showAccountsMonitorMenu(
         int $chatId,
         int $userId,
@@ -84,6 +91,13 @@ final class UserFlowHandler
         ?int $editMessageId = null,
         ?string $banner = null
     ): void {
+        if ($this->accounts->hasActiveMonitorTargets($userId)) {
+            $startedWorker = $this->jobs->ensureSessionMonitorRunning($userId, $chatId, $lang);
+            if (!$startedWorker && !$this->jobs->canRunBackgroundWorkers()) {
+                $this->monitor->tickDueChecks(SessionMonitorService::CHECK_INTERVAL_SECONDS, $userId);
+            }
+        }
+
         $saved = $this->accounts->listAccounts($userId);
         if ($saved === []) {
             $this->sendNoAccountsMessage($chatId, $lang, $editMessageId);
@@ -103,9 +117,11 @@ final class UserFlowHandler
             $status = (string) ($account['status'] ?? 'active');
             $lastCheckedAt = (int) ($account['last_checked_at'] ?? 0);
 
-            $statusBadge = $status === 'logged_out'
-                ? $this->translator->get('accounts_status_logged_out', $lang)
-                : $this->translator->get('accounts_status_active', $lang);
+            $statusBadge = match ($status) {
+                'active' => $this->translator->get('accounts_status_active', $lang),
+                'logged_out' => $this->translator->get('accounts_status_logged_out', $lang),
+                default => $this->translator->get('accounts_status_disconnected', $lang),
+            };
             $checkedText = $lastCheckedAt > 0
                 ? gmdate('H:i:s', $lastCheckedAt) . ' UTC'
                 : $this->translator->get('accounts_last_checked_never', $lang);
@@ -322,6 +338,54 @@ final class UserFlowHandler
             return;
         }
 
+        if (preg_match('/^add_ctrl:(pause|resume|stop):([a-f0-9]+)$/', $data, $m)) {
+            $action = $m[1];
+            $jobId = $m[2];
+            $nextState = match ($action) {
+                'pause' => 'paused',
+                'resume' => 'running',
+                'stop' => 'stopped',
+            };
+            $ctrl = $this->state->setJobControlState($jobId, $userId, $nextState);
+            if ($ctrl !== null && $messageId > 0) {
+                $added = (int) ($ctrl['added'] ?? 0);
+                $total = (int) ($ctrl['total'] ?? 0);
+                if ($nextState === 'stopped') {
+                    $text = $this->translator->get('add_counter_stopped', $lang, [
+                        'added' => $added,
+                        'total' => $total,
+                    ]);
+                    $markup = InlineKeyboard::make([
+                        [InlineKeyboard::button($this->translator->get('btn_main_menu', $lang), 'menu:home')],
+                    ]);
+                } elseif ($nextState === 'paused') {
+                    $text = $this->translator->get('add_counter_paused', $lang, [
+                        'added' => $added,
+                        'total' => $total,
+                    ]);
+                    $markup = InlineKeyboard::make([[
+                        InlineKeyboard::button($this->translator->get('btn_resume', $lang), 'add_ctrl:resume:' . $jobId),
+                        InlineKeyboard::button($this->translator->get('btn_stop', $lang), 'add_ctrl:stop:' . $jobId),
+                    ]]);
+                } else {
+                    $text = $this->translator->get('add_counter_running', $lang, [
+                        'added' => $added,
+                        'total' => $total,
+                    ]);
+                    $markup = InlineKeyboard::make([[
+                        InlineKeyboard::button($this->translator->get('btn_pause', $lang), 'add_ctrl:pause:' . $jobId),
+                        InlineKeyboard::button($this->translator->get('btn_stop', $lang), 'add_ctrl:stop:' . $jobId),
+                    ]]);
+                }
+                try {
+                    $this->api->editMessageText($chatId, $messageId, $text, $markup);
+                } catch (Throwable $e) {
+                    // Ignore minor edit races while worker loop refreshes
+                }
+            }
+            return;
+        }
+
         if ($data === 'menu:add_account') {
             $this->startAddAccount($chatId, $userId, $lang, $messageId);
             return;
@@ -348,6 +412,10 @@ final class UserFlowHandler
                 ]),
                 'logged_out' => $this->translator->get('accounts_verify_logged_out', $lang, [
                     'phone' => $phone,
+                ]),
+                'disconnected' => $this->translator->get('accounts_verify_disconnected', $lang, [
+                    'phone' => $phone,
+                    'error' => (string) ($result['error'] ?? 'Connection interrupted'),
                 ]),
                 default => $this->translator->get('accounts_verify_error', $lang, [
                     'phone' => $phone,
@@ -384,7 +452,10 @@ final class UserFlowHandler
         if ($data === 'acct:monitor_toggle') {
             $enabled = $this->accounts->toggleUserMonitor($userId);
             if ($enabled) {
-                $this->jobs->ensureSessionMonitorRunning($userId, $chatId, $lang);
+                $startedWorker = $this->jobs->ensureSessionMonitorRunning($userId, $chatId, $lang);
+                if (!$startedWorker && !$this->jobs->canRunBackgroundWorkers()) {
+                    $this->monitor->tickDueChecks(SessionMonitorService::CHECK_INTERVAL_SECONDS, $userId);
+                }
             }
             $this->showAccountsMonitorMenu($chatId, $userId, $lang, $messageId);
             return;
@@ -537,24 +608,6 @@ final class UserFlowHandler
                 return;
             }
 
-            if (!$this->forceSub->isBotAdminInChat($target)) {
-                $this->api->editMessageText(
-                    $chatId,
-                    $messageId,
-                    $this->translator->get('add_members_bot_not_admin', $lang, ['target' => $target]),
-                    InlineKeyboard::make([
-                        [
-                            InlineKeyboard::button($this->translator->get('btn_confirm', $lang), 'add_members:confirm'),
-                            InlineKeyboard::button($this->translator->get('btn_back', $lang), 'add_members:back_to_target'),
-                        ],
-                        [
-                            InlineKeyboard::button($this->translator->get('btn_cancel', $lang), 'flow:cancel'),
-                        ],
-                    ])
-                );
-                return;
-            }
-
             // If triggered directly from "Add Extracted", run immediately with stored user_id + access_hash targets
             if ($useLastExtracted) {
                 $members = $this->state->getExtractedListMembers($userId, true);
@@ -668,7 +721,7 @@ final class UserFlowHandler
 
             $phone = AccountRepository::sanitizePhone($text);
             $existing = $this->accounts->getAccount($userId, $phone);
-            if ($existing !== null && ($existing['status'] ?? 'active') !== 'logged_out') {
+            if ($existing !== null && !in_array((string) ($existing['status'] ?? 'active'), ['logged_out', 'disconnected'], true)) {
                 $this->state->clearUserState($userId);
                 $this->api->sendMessage($chatId, $this->translator->get('add_account_already_exists', $lang));
                 $this->sendMainMenu($chatId, $userId, $lang);
@@ -968,7 +1021,7 @@ final class UserFlowHandler
         return preg_match('/^-?\d+$/', $clean) === 1
             || preg_match('/^@[A-Za-z0-9_]{3,}$/', $clean) === 1
             || preg_match('/^[A-Za-z][A-Za-z0-9_]{2,}$/', $clean) === 1
-            || preg_match('#^(?:https?://)?(?:t|telegram)\.me/(?:\+[A-Za-z0-9_-]+|joinchat/[A-Za-z0-9_-]+|[A-Za-z0-9_]{3,})/?$#i', $clean) === 1;
+            || preg_match('#^(?:https?://)?(?:t|telegram)\.me/(?:\+[A-Za-z0-9_-]+|joinchat/[A-Za-z0-9_-]+|[A-Za-z0-9_]{3,})/?(?:\?.*)?$#i', $clean) === 1;
     }
 
     private function showAddMembersAdminNotice(
