@@ -13,10 +13,34 @@ use RuntimeException;
  */
 final class Migrator
 {
+    public const SCHEMA_VERSION = '2026-12-10-v2';
+
     public function __construct(
         private readonly Connection $connection,
         private readonly string $baseDir,
     ) {
+    }
+
+    /**
+     * Runs migrations only when schema_version is missing or outdated,
+     * avoiding 11+ DDL/inspection queries on every webhook request.
+     *
+     * @return string[]
+     */
+    public function migrateIfNeeded(): array
+    {
+        $pdo = $this->connection->pdo();
+        try {
+            $stmt = $pdo->prepare("SELECT value_text FROM settings WHERE key_name = 'schema_version' LIMIT 1");
+            $stmt->execute();
+            if ($stmt->fetchColumn() === self::SCHEMA_VERSION) {
+                return [];
+            }
+        } catch (\Throwable $e) {
+            // Core tables do not exist yet; run full migrate() below.
+        }
+
+        return $this->migrate();
     }
 
     /** @return string[] List of newly applied migration names */
@@ -32,43 +56,51 @@ final class Migrator
 
         $applied = [];
         $migrationsDir = $this->baseDir . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations';
-        if (!is_dir($migrationsDir)) {
-            return $applied;
+        if (is_dir($migrationsDir)) {
+            $files = glob($migrationsDir . DIRECTORY_SEPARATOR . '*.sql') ?: [];
+            sort($files, SORT_STRING);
+
+            $existing = $pdo->query('SELECT name FROM migrations')->fetchAll(PDO::FETCH_COLUMN) ?: [];
+            $existingSet = array_flip(array_map('strval', $existing));
+
+            $insertStmt = $pdo->prepare(
+                'INSERT INTO migrations (name, applied_at) VALUES (:name, :applied_at)'
+            );
+
+            foreach ($files as $file) {
+                $name = basename($file);
+                if (isset($existingSet[$name])) {
+                    continue;
+                }
+
+                $sql = file_get_contents($file);
+                if ($sql === false || trim($sql) === '') {
+                    continue;
+                }
+
+                try {
+                    // Note: MySQL DDL statements cause an implicit commit, so execute DDL then record migration.
+                    $pdo->exec($sql);
+                    $insertStmt->execute([
+                        ':name' => $name,
+                        ':applied_at' => gmdate('c'),
+                    ]);
+                    $applied[] = $name;
+                } catch (\Throwable $e) {
+                    throw new RuntimeException("Migration {$name} failed: " . $e->getMessage(), 0, $e);
+                }
+            }
         }
 
-        $files = glob($migrationsDir . DIRECTORY_SEPARATOR . '*.sql') ?: [];
-        sort($files, SORT_STRING);
-
-        $existing = $pdo->query('SELECT name FROM migrations')->fetchAll(PDO::FETCH_COLUMN) ?: [];
-        $existingSet = array_flip(array_map('strval', $existing));
-
-        $insertStmt = $pdo->prepare(
-            'INSERT INTO migrations (name, applied_at) VALUES (:name, :applied_at)'
+        $verStmt = $pdo->prepare(
+            "INSERT INTO settings (key_name, value_text, updated_at)
+             VALUES ('schema_version', :ver, :updated_at)
+             ON DUPLICATE KEY UPDATE value_text = VALUES(value_text), updated_at = VALUES(updated_at)"
         );
-
-        foreach ($files as $file) {
-            $name = basename($file);
-            if (isset($existingSet[$name])) {
-                continue;
-            }
-
-            $sql = file_get_contents($file);
-            if ($sql === false || trim($sql) === '') {
-                continue;
-            }
-
-            try {
-                // Note: MySQL DDL statements cause an implicit commit, so execute DDL then record migration.
-                $pdo->exec($sql);
-                $insertStmt->execute([
-                    ':name' => $name,
-                    ':applied_at' => gmdate('c'),
-                ]);
-                $applied[] = $name;
-            } catch (\Throwable $e) {
-                throw new RuntimeException("Migration {$name} failed: " . $e->getMessage(), 0, $e);
-            }
-        }
+        $verStmt->execute([
+            ':ver' => self::SCHEMA_VERSION,
+            ':updated_at' => gmdate('c'),
+        ]);
 
         return $applied;
     }

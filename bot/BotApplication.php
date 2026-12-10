@@ -100,7 +100,9 @@ final class BotApplication
             }
         }
 
-        $this->userFlow->ensureBackgroundMonitor($userId, $chatId, $lang);
+        if (!str_starts_with($data, 'lang:set:') && $data !== 'menu:lang' && $data !== 'menu:add_account' && !str_starts_with($data, 'add_ctrl:')) {
+            $this->userFlow->ensureBackgroundMonitor($userId, $chatId, $lang);
+        }
         $this->api->answerCallbackQuery($callbackId);
         $this->userFlow->handleCallback($callback, $data, $userId, $chatId, $messageId, $lang);
     }
@@ -156,7 +158,12 @@ final class BotApplication
             }
         }
 
-        $this->userFlow->ensureBackgroundMonitor($userId, $chatId, $lang);
+        $userState = $command === null ? $this->state->getUserState($userId) : null;
+        $inAddAccountFlow = $userState !== null && ($userState['flow'] ?? '') === 'add_account';
+
+        if (!$inAddAccountFlow) {
+            $this->userFlow->ensureBackgroundMonitor($userId, $chatId, $lang);
+        }
 
         if ($command !== null) {
             $this->state->clearUserState($userId);
@@ -173,7 +180,6 @@ final class BotApplication
             return;
         }
 
-        $userState = $this->state->getUserState($userId);
         if ($userState !== null) {
             if (($userState['flow'] ?? '') === 'admin') {
                 $this->adminFlow->handleStatefulMessage($userState, $userId, $chatId, $text, $lang);

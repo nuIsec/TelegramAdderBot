@@ -42,6 +42,9 @@ final class BackgroundJobService
     /** @param array<string, mixed> $payload */
     public function dispatch(array $payload): void
     {
+        if (!isset($payload['spawned_by_webhook'])) {
+            $payload['spawned_by_webhook'] = PHP_SAPI !== 'cli';
+        }
         $jobId = $this->state->createJob($payload);
 
         if (PHP_SAPI !== 'cli' && $this->canSpawnCliWorker()) {
@@ -60,9 +63,13 @@ final class BackgroundJobService
      * Ensures a detached 30-second session verification loop is running for a user's
      * monitored accounts when running under webhook + CLI exec().
      */
-    public function ensureSessionMonitorRunning(int $userId, int $chatId, string $lang): bool
-    {
-        if (PHP_SAPI === 'cli' || !$this->canSpawnCliWorker()) {
+    public function ensureSessionMonitorRunning(
+        int $userId,
+        int $chatId,
+        string $lang,
+        bool $allowCli = false
+    ): bool {
+        if ((PHP_SAPI === 'cli' && !$allowCli) || !$this->canSpawnCliWorker()) {
             return false;
         }
         if ($this->accounts === null || $this->monitor === null) {
@@ -109,6 +116,12 @@ final class BackgroundJobService
                 $this->executeAddMembers($jobId, $job);
             } elseif ($type === 'session_monitor') {
                 $this->executeSessionMonitor($jobId, $job);
+            } elseif ($type === 'login_phone') {
+                $this->executeLoginPhone($job);
+            } elseif ($type === 'login_code') {
+                $this->executeLoginCode($job);
+            } elseif ($type === 'login_2fa') {
+                $this->executeLogin2fa($job);
             }
         } finally {
             $this->state->deleteJob($jobId);
@@ -396,7 +409,169 @@ final class BackgroundJobService
         }
     }
 
-    /** @return array<string, mixed> */
+    /** @param array<string, mixed> $job */
+    private function executeLoginPhone(array $job): void
+    {
+        $chatId = (int) $job['chat_id'];
+        $userId = (int) ($job['user_id'] ?? $chatId);
+        $lang = (string) ($job['lang'] ?? 'en');
+        $phone = (string) ($job['phone'] ?? '');
+        $sessionPath = (string) ($job['session_path'] ?? '');
+        $messageId = (int) ($job['progress_message_id'] ?? 0);
+
+        try {
+            $res = $this->mtproto->startPhoneLogin($sessionPath, $phone);
+            if (!$this->isStillInAddAccountFlow($userId)) {
+                return;
+            }
+
+            if (($res['status'] ?? '') === 'authorized') {
+                $this->completeAccountLogin($job, $userId, $chatId, $lang, $phone, $res, $messageId);
+                return;
+            }
+
+            $this->state->setUserState($userId, 'add_account', 'code', ['phone' => $phone]);
+            $promptText = $this->translator->get('add_account_prompt_code', $lang);
+            $cancelMarkup = InlineKeyboard::make([
+                [InlineKeyboard::button($this->translator->get('btn_cancel', $lang), 'flow:cancel')],
+            ]);
+            $this->safeEditOrSendMessage($chatId, $messageId, $promptText, $cancelMarkup);
+        } catch (Throwable $e) {
+            if (!$this->isStillInAddAccountFlow($userId)) {
+                return;
+            }
+            $this->state->clearUserState($userId);
+            $errText = $this->translator->get('add_account_error', $lang, [
+                'error' => ErrorSanitizer::forUser($e, 'add_account_phone'),
+            ]);
+            $markup = InlineKeyboard::make([
+                [
+                    InlineKeyboard::button($this->translator->get('btn_add_account', $lang), 'menu:add_account'),
+                    InlineKeyboard::button($this->translator->get('btn_main_menu', $lang), 'menu:home'),
+                ],
+            ]);
+            $this->safeEditOrSendMessage($chatId, $messageId, $errText, $markup);
+        }
+    }
+
+    /** @param array<string, mixed> $job */
+    private function executeLoginCode(array $job): void
+    {
+        $chatId = (int) $job['chat_id'];
+        $userId = (int) ($job['user_id'] ?? $chatId);
+        $lang = (string) ($job['lang'] ?? 'en');
+        $phone = (string) ($job['phone'] ?? '');
+        $code = (string) ($job['code'] ?? '');
+        $sessionPath = (string) ($job['session_path'] ?? '');
+        $messageId = (int) ($job['progress_message_id'] ?? 0);
+
+        try {
+            $res = $this->mtproto->submitPhoneCode($sessionPath, $code);
+            if (!$this->isStillInAddAccountFlow($userId)) {
+                return;
+            }
+
+            if (($res['status'] ?? '') === '2fa_required') {
+                $this->state->setUserState($userId, 'add_account', '2fa', ['phone' => $phone]);
+                $promptText = $this->translator->get('add_account_prompt_2fa', $lang);
+                $cancelMarkup = InlineKeyboard::make([
+                    [InlineKeyboard::button($this->translator->get('btn_cancel', $lang), 'flow:cancel')],
+                ]);
+                $this->safeEditOrSendMessage($chatId, $messageId, $promptText, $cancelMarkup);
+                return;
+            }
+
+            $this->completeAccountLogin($job, $userId, $chatId, $lang, $phone, $res, $messageId);
+        } catch (Throwable $e) {
+            if (!$this->isStillInAddAccountFlow($userId)) {
+                return;
+            }
+            $this->state->setUserState($userId, 'add_account', 'code', ['phone' => $phone]);
+            $errText = $this->translator->get('add_account_error', $lang, [
+                'error' => ErrorSanitizer::forUser($e, 'add_account_code'),
+            ]);
+            $markup = InlineKeyboard::make([
+                [InlineKeyboard::button($this->translator->get('btn_cancel', $lang), 'flow:cancel')],
+            ]);
+            $this->safeEditOrSendMessage($chatId, $messageId, $errText, $markup);
+        }
+    }
+
+    /** @param array<string, mixed> $job */
+    private function executeLogin2fa(array $job): void
+    {
+        $chatId = (int) $job['chat_id'];
+        $userId = (int) ($job['user_id'] ?? $chatId);
+        $lang = (string) ($job['lang'] ?? 'en');
+        $phone = (string) ($job['phone'] ?? '');
+        $password = (string) ($job['password'] ?? '');
+        $sessionPath = (string) ($job['session_path'] ?? '');
+        $messageId = (int) ($job['progress_message_id'] ?? 0);
+
+        try {
+            $res = $this->mtproto->submitTwoFactorPassword($sessionPath, $password);
+            if (!$this->isStillInAddAccountFlow($userId)) {
+                return;
+            }
+
+            $this->completeAccountLogin($job, $userId, $chatId, $lang, $phone, $res, $messageId);
+        } catch (Throwable $e) {
+            if (!$this->isStillInAddAccountFlow($userId)) {
+                return;
+            }
+            error_log('[TelegramAdderBot:add_account_2fa] ' . $e->getMessage());
+            $this->state->setUserState($userId, 'add_account', '2fa', ['phone' => $phone]);
+            $lower = strtolower($e->getMessage());
+            $errText = (str_contains($lower, 'password') || str_contains($lower, 'srp'))
+                ? $this->translator->get('add_account_invalid_2fa', $lang)
+                : $this->translator->get('add_account_error', $lang, [
+                    'error' => ErrorSanitizer::forUser($e, 'add_account_2fa'),
+                ]);
+            $markup = InlineKeyboard::make([
+                [InlineKeyboard::button($this->translator->get('btn_cancel', $lang), 'flow:cancel')],
+            ]);
+            $this->safeEditOrSendMessage($chatId, $messageId, $errText, $markup);
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $job
+     * @param array<string, mixed> $res
+     */
+    private function completeAccountLogin(
+        array $job,
+        int $userId,
+        int $chatId,
+        string $lang,
+        string $phone,
+        array $res,
+        int $messageId
+    ): void {
+        $label = (string) ($res['label'] ?? $phone);
+        $username = isset($res['username']) ? (string) $res['username'] : null;
+        $this->accounts?->addOrUpdateAccount($userId, $phone, $label, $username);
+        $this->state->clearUserState($userId);
+
+        $allowCliMonitor = !empty($job['spawned_by_webhook']);
+        $this->ensureSessionMonitorRunning($userId, $chatId, $lang, $allowCliMonitor);
+
+        $text = $this->translator->get('add_account_success', $lang, [
+            'phone' => $phone,
+            'label' => $label,
+        ]);
+        $markup = InlineKeyboard::make([
+            [InlineKeyboard::button($this->translator->get('btn_main_menu', $lang), 'menu:home')],
+        ]);
+        $this->safeEditOrSendMessage($chatId, $messageId, $text, $markup);
+    }
+
+    private function isStillInAddAccountFlow(int $userId): bool
+    {
+        $cur = $this->state->getUserState($userId);
+        return $cur !== null && (string) ($cur['flow'] ?? '') === 'add_account';
+    }
+
+    /** @param array<string, mixed> $job */
     private function buildAddControlKeyboard(string $jobId, string $lang, bool $isPaused): array
     {
         $toggleBtn = $isPaused
@@ -417,6 +592,23 @@ final class BackgroundJobService
         } catch (Throwable $e) {
             // Do not abort active job if user deleted progress message or Telegram briefly throttles edits.
         }
+    }
+
+    /** @param array<string, mixed>|null $replyMarkup */
+    private function safeEditOrSendMessage(int $chatId, int $messageId, string $text, ?array $replyMarkup = null): void
+    {
+        if ($messageId > 0) {
+            try {
+                $this->api->editMessageText($chatId, $messageId, $text, $replyMarkup);
+                return;
+            } catch (Throwable $e) {
+                if (str_contains(strtolower($e->getMessage()), 'message is not modified')) {
+                    return;
+                }
+            }
+        }
+
+        $this->api->sendMessage($chatId, $text, $replyMarkup);
     }
 
     private function flushWebhookHttpResponse(): void

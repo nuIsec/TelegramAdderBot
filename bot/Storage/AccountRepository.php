@@ -363,7 +363,11 @@ final class AccountRepository
     public function restoreSessionByPath(string $sessionPath): void
     {
         $this->assertPathInsideSessions($sessionPath);
-        if (file_exists($sessionPath)) {
+        if (
+            file_exists($sessionPath)
+            || file_exists($sessionPath . '.safe.php')
+            || file_exists($sessionPath . '.lightState.php')
+        ) {
             return;
         }
 
@@ -389,6 +393,59 @@ final class AccountRepository
         }
 
         $this->unpackToPath($sessionPath, $json);
+    }
+
+    public function deleteStoredSessionByPath(string $sessionPath): void
+    {
+        $this->assertPathInsideSessions($sessionPath);
+        $meta = $this->parseSessionMeta($sessionPath);
+        if ($meta === null) {
+            return;
+        }
+
+        $stmt = $this->db->pdo()->prepare('DELETE FROM mtproto_sessions WHERE session_key = :session_key');
+        $stmt->execute([':session_key' => $this->sessionKey($meta['user_id'], $meta['phone'])]);
+    }
+
+    public function purgeLocalSessionPath(string $sessionPath): void
+    {
+        $this->assertPathInsideSessions($sessionPath);
+
+        $siblings = glob($sessionPath . '.*');
+        if (is_array($siblings)) {
+            foreach ($siblings as $sibling) {
+                if (is_string($sibling)) {
+                    $this->removePathRecursively($sibling);
+                }
+            }
+        }
+
+        $this->removePathRecursively($sessionPath);
+    }
+
+    private function removePathRecursively(string $target): void
+    {
+        if (!file_exists($target) && !is_link($target)) {
+            return;
+        }
+        if (is_file($target) || is_link($target)) {
+            @unlink($target);
+            return;
+        }
+        if (!is_dir($target)) {
+            return;
+        }
+
+        $items = @scandir($target);
+        if (is_array($items)) {
+            foreach ($items as $item) {
+                if ($item === '.' || $item === '..') {
+                    continue;
+                }
+                $this->removePathRecursively($target . DIRECTORY_SEPARATOR . $item);
+            }
+        }
+        @rmdir($target);
     }
 
     private function sessionKey(int $userId, string $phone): string
@@ -430,8 +487,37 @@ final class AccountRepository
         }
     }
 
+    private function shouldSkipSessionArtifact(string $name): bool
+    {
+        $lower = strtolower($name);
+        return str_ends_with($lower, '.lock')
+            || str_ends_with($lower, '.pid')
+            || str_ends_with($lower, '.sock')
+            || str_contains($lower, 'madelineproto.log');
+    }
+
     private function packPath(string $sessionPath): ?string
     {
+        $siblings = [];
+        $basePrefix = basename($sessionPath) . '.';
+        $globbed = glob($sessionPath . '.*');
+        if (is_array($globbed)) {
+            foreach ($globbed as $sibPath) {
+                if (!is_string($sibPath) || !is_file($sibPath) || is_link($sibPath) || !is_readable($sibPath)) {
+                    continue;
+                }
+                $sibBase = basename($sibPath);
+                if (!str_starts_with($sibBase, $basePrefix) || $this->shouldSkipSessionArtifact($sibBase)) {
+                    continue;
+                }
+                $suffix = substr($sibBase, strlen($basePrefix));
+                $content = @file_get_contents($sibPath);
+                if ($suffix !== '' && $content !== false) {
+                    $siblings[$suffix] = base64_encode($content);
+                }
+            }
+        }
+
         if (is_file($sessionPath)) {
             $raw = file_get_contents($sessionPath);
             if ($raw === false) {
@@ -440,11 +526,19 @@ final class AccountRepository
             return json_encode([
                 'kind' => 'file',
                 'data' => base64_encode($raw),
+                'siblings' => $siblings,
             ], JSON_UNESCAPED_SLASHES) ?: null;
         }
 
         if (!is_dir($sessionPath)) {
-            return null;
+            if ($siblings === []) {
+                return null;
+            }
+            return json_encode([
+                'kind' => 'dir',
+                'files' => [],
+                'siblings' => $siblings,
+            ], JSON_UNESCAPED_SLASHES) ?: null;
         }
 
         $files = [];
@@ -458,6 +552,9 @@ final class AccountRepository
             }
             $full = $fileInfo->getPathname();
             $rel = str_replace('\\', '/', substr($full, $baseLen));
+            if ($this->shouldSkipSessionArtifact($rel)) {
+                continue;
+            }
             $content = @file_get_contents($full);
             if ($content !== false) {
                 $files[$rel] = base64_encode($content);
@@ -467,6 +564,7 @@ final class AccountRepository
         return json_encode([
             'kind' => 'dir',
             'files' => $files,
+            'siblings' => $siblings,
         ], JSON_UNESCAPED_SLASHES) ?: null;
     }
 
@@ -480,6 +578,20 @@ final class AccountRepository
         $parent = dirname($sessionPath);
         if (!is_dir($parent)) {
             @mkdir($parent, 0700, true);
+        }
+
+        if (is_array($decoded['siblings'] ?? null)) {
+            foreach ($decoded['siblings'] as $suffix => $b64) {
+                if (!is_string($suffix) || !is_string($b64) || str_contains($suffix, '..') || str_contains($suffix, '/') || str_contains($suffix, '\\')) {
+                    continue;
+                }
+                $rawSib = base64_decode($b64, true);
+                if ($rawSib !== false) {
+                    $sibDest = $sessionPath . '.' . $suffix;
+                    file_put_contents($sibDest, $rawSib, LOCK_EX);
+                    @chmod($sibDest, 0600);
+                }
+            }
         }
 
         if (($decoded['kind'] ?? '') === 'file' && is_string($decoded['data'] ?? null)) {

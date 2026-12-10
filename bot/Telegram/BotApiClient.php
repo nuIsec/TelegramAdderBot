@@ -198,6 +198,16 @@ final class BotApiClient
         return $this->cachedMe;
     }
 
+    public function getBotId(): int
+    {
+        $parts = explode(':', $this->botToken, 2);
+        if (isset($parts[0]) && ctype_digit($parts[0])) {
+            return (int) $parts[0];
+        }
+        $me = $this->getMe();
+        return (int) ($me['id'] ?? 0);
+    }
+
     /** @return array<string, mixed> */
     public function getChat(int|string $chatId): array
     {

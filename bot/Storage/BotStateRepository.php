@@ -26,7 +26,9 @@ final class BotStateRepository
     public function getSettings(): array
     {
         $pdo = $this->db->pdo();
-        $rows = $pdo->query('SELECT key_name, value_text FROM settings')->fetchAll();
+        $rows = $pdo->query(
+            "SELECT key_name, value_text FROM settings WHERE key_name IN ('default_language', 'maintenance_mode')"
+        )->fetchAll();
         $map = [];
         foreach ($rows as $row) {
             $map[(string) $row['key_name']] = (string) $row['value_text'];
@@ -114,6 +116,7 @@ final class BotStateRepository
             ':invite_link' => $channel['invite_link'] ?? null,
             ':created_at' => gmdate('c'),
         ]);
+        $this->clearForceSubVerifiedCaches();
 
         return true;
     }
@@ -122,7 +125,11 @@ final class BotStateRepository
     {
         $stmt = $this->db->pdo()->prepare('DELETE FROM force_sub_channels WHERE channel_id = :id');
         $stmt->execute([':id' => $channelId]);
-        return $stmt->rowCount() > 0;
+        $removed = $stmt->rowCount() > 0;
+        if ($removed) {
+            $this->clearForceSubVerifiedCaches();
+        }
+        return $removed;
     }
 
     /** @return array<string, array<string, mixed>> */
@@ -185,6 +192,25 @@ final class BotStateRepository
         $lang = (string) ($existing['language'] ?? $this->getDefaultLanguage());
         if (!in_array($lang, Config::SUPPORTED_LANGUAGES, true)) {
             $lang = $this->getDefaultLanguage();
+        }
+
+        $existingUsername = $existing['username'] !== null ? (string) $existing['username'] : null;
+        $existingFirstName = (string) ($existing['first_name'] ?? '');
+        $existingLang = (string) ($existing['language'] ?? '');
+
+        if (
+            $nextUsername === $existingUsername
+            && $nextFirstName === $existingFirstName
+            && $lang === $existingLang
+        ) {
+            return [
+                'id' => $userId,
+                'username' => $nextUsername,
+                'first_name' => $nextFirstName,
+                'language' => $lang,
+                'created_at' => (string) $existing['created_at'],
+                'updated_at' => (string) $existing['updated_at'],
+            ];
         }
 
         $upd = $pdo->prepare(
@@ -597,6 +623,33 @@ final class BotStateRepository
         }
         $stmt = $this->db->pdo()->prepare('DELETE FROM settings WHERE key_name = :key');
         $stmt->execute([':key' => 'job_ctrl_' . $safe]);
+    }
+
+    public function isForceSubVerifiedCached(int $userId, string $channelsHash): bool
+    {
+        $raw = $this->getSetting('fs_ok_' . $userId);
+        if ($raw === null || $raw === '') {
+            return false;
+        }
+        $decoded = json_decode($raw, true);
+        if (!is_array($decoded)) {
+            return false;
+        }
+        return ($decoded['hash'] ?? '') === $channelsHash && ((int) ($decoded['expires_at'] ?? 0)) > time();
+    }
+
+    public function setForceSubVerifiedCache(int $userId, string $channelsHash, int $ttlSeconds = 45): void
+    {
+        $payload = json_encode([
+            'hash' => $channelsHash,
+            'expires_at' => time() + $ttlSeconds,
+        ], JSON_UNESCAPED_SLASHES) ?: '{}';
+        $this->setSetting('fs_ok_' . $userId, $payload);
+    }
+
+    public function clearForceSubVerifiedCaches(): void
+    {
+        $this->db->pdo()->exec("DELETE FROM settings WHERE key_name LIKE 'fs_ok_%'");
     }
 
     private function getSetting(string $key): ?string

@@ -43,7 +43,16 @@ final class ErrorSanitizer
         if (str_contains($raw, 'PHONE_NUMBER_INVALID')) {
             return 'Invalid Telegram phone number.';
         }
-        if (str_contains($raw, 'PHONE_CODE_INVALID') || str_contains($raw, 'PHONE_CODE_EXPIRED')) {
+        if (str_contains($raw, 'PHONE_NUMBER_BANNED')) {
+            return 'This Telegram phone number is banned.';
+        }
+        if (str_contains($raw, 'PHONE_NUMBER_FLOOD')) {
+            return 'Too many login attempts for this phone number. Please wait before trying again.';
+        }
+        if (str_contains($raw, 'API_ID_INVALID') || str_contains($raw, 'API_ID_PUBLISHED_FLOOD')) {
+            return 'Invalid or restricted API_ID / API_HASH in .env.';
+        }
+        if (str_contains($raw, 'PHONE_CODE_INVALID') || str_contains($raw, 'PHONE_CODE_EXPIRED') || str_contains($raw, 'PHONE_CODE_EMPTY')) {
             return 'Verification code is invalid or expired.';
         }
         if (str_contains($raw, 'PASSWORD_HASH_INVALID')) {
@@ -62,14 +71,23 @@ final class ErrorSanitizer
             return 'Session expired or revoked. Please re-add this account.';
         }
         if (
-            str_contains($lower, 'ipc')
-            || str_contains($lower, 'stream')
-            || str_contains($lower, 'closed')
-            || str_contains($lower, 'connection')
-            || str_contains($lower, 'timed out')
-            || str_contains($lower, 'disconnected')
+            $context === 'session_verify'
+            && (
+                str_contains($lower, 'ipc')
+                || str_contains($lower, 'stream')
+                || str_contains($lower, 'closed')
+                || str_contains($lower, 'connection')
+                || str_contains($lower, 'timed out')
+                || str_contains($lower, 'disconnected')
+            )
         ) {
             return 'Session connection interrupted or disconnected.';
+        }
+        if (
+            str_contains($lower, 'could not connect to madelineproto')
+            || str_contains($lower, 'ipc')
+        ) {
+            return 'Could not initialize Telegram MTProto worker. Please retry.';
         }
 
         if ($raw === '') {

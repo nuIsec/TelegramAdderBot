@@ -9,7 +9,6 @@ use App\Localization\Translator;
 use App\Mtproto\MtprotoClientInterface;
 use App\Services\BackgroundJobService;
 use App\Services\CsvExportService;
-use App\Services\ErrorSanitizer;
 use App\Services\ForceSubscribeService;
 use App\Services\SessionMonitorService;
 use App\Storage\AccountRepository;
@@ -713,6 +712,10 @@ final class UserFlowHandler
         int $chatId,
         string $lang
     ): void {
+        if ($step === 'sending_code' || $step === 'verifying_code' || $step === 'verifying_2fa') {
+            return;
+        }
+
         if ($step === 'phone') {
             if (!AccountRepository::isValidPhone($text)) {
                 $this->api->sendMessage($chatId, $this->translator->get('add_account_invalid_phone', $lang));
@@ -728,38 +731,24 @@ final class UserFlowHandler
                 return;
             }
 
-            $this->api->sendMessage($chatId, $this->translator->get('add_account_sending_code', $lang));
+            $sent = $this->api->sendMessage(
+                $chatId,
+                $this->translator->get('add_account_sending_code', $lang),
+                InlineKeyboard::make([[InlineKeyboard::button($this->translator->get('btn_cancel', $lang), 'flow:cancel')]])
+            );
+            $progressMsgId = (int) ($sent['result']['message_id'] ?? 0);
+            $sessionPath = $this->accounts->sessionPath($userId, $phone);
+            $this->state->setUserState($userId, 'add_account', 'sending_code', ['phone' => $phone]);
 
-            try {
-                $sessionPath = $this->accounts->sessionPath($userId, $phone);
-                $res = $this->mtproto->startPhoneLogin($sessionPath, $phone);
-
-                if (($res['status'] ?? '') === 'authorized') {
-                    $label = (string) ($res['label'] ?? $phone);
-                    $username = isset($res['username']) ? (string) $res['username'] : null;
-                    $this->accounts->addOrUpdateAccount($userId, $phone, $label, $username);
-                    $this->jobs->ensureSessionMonitorRunning($userId, $chatId, $lang);
-                    $this->state->clearUserState($userId);
-                    $this->api->sendMessage(
-                        $chatId,
-                        $this->translator->get('add_account_success', $lang, ['phone' => $phone, 'label' => $label])
-                    );
-                    $this->sendMainMenu($chatId, $userId, $lang);
-                    return;
-                }
-
-                $this->state->setUserState($userId, 'add_account', 'code', ['phone' => $phone]);
-                $this->api->sendMessage(
-                    $chatId,
-                    $this->translator->get('add_account_prompt_code', $lang),
-                    InlineKeyboard::make([[InlineKeyboard::button($this->translator->get('btn_cancel', $lang), 'flow:cancel')]])
-                );
-            } catch (Throwable $e) {
-                $this->state->clearUserState($userId);
-                $this->api->sendMessage($chatId, $this->translator->get('add_account_error', $lang, [
-                    'error' => ErrorSanitizer::forUser($e, 'add_account_phone'),
-                ]));
-            }
+            $this->jobs->dispatch([
+                'type' => 'login_phone',
+                'chat_id' => $chatId,
+                'user_id' => $userId,
+                'lang' => $lang,
+                'phone' => $phone,
+                'session_path' => $sessionPath,
+                'progress_message_id' => $progressMsgId,
+            ]);
             return;
         }
 
@@ -771,35 +760,25 @@ final class UserFlowHandler
                 return;
             }
 
-            try {
-                $sessionPath = $this->accounts->sessionPath($userId, $phone);
-                $res = $this->mtproto->submitPhoneCode($sessionPath, $cleanCode);
+            $sent = $this->api->sendMessage(
+                $chatId,
+                $this->translator->get('add_account_verifying_code', $lang),
+                InlineKeyboard::make([[InlineKeyboard::button($this->translator->get('btn_cancel', $lang), 'flow:cancel')]])
+            );
+            $progressMsgId = (int) ($sent['result']['message_id'] ?? 0);
+            $sessionPath = $this->accounts->sessionPath($userId, $phone);
+            $this->state->setUserState($userId, 'add_account', 'verifying_code', ['phone' => $phone]);
 
-                if (($res['status'] ?? '') === '2fa_required') {
-                    $this->state->setUserState($userId, 'add_account', '2fa', ['phone' => $phone]);
-                    $this->api->sendMessage(
-                        $chatId,
-                        $this->translator->get('add_account_prompt_2fa', $lang),
-                        InlineKeyboard::make([[InlineKeyboard::button($this->translator->get('btn_cancel', $lang), 'flow:cancel')]])
-                    );
-                    return;
-                }
-
-                $label = (string) ($res['label'] ?? $phone);
-                $username = isset($res['username']) ? (string) $res['username'] : null;
-                $this->accounts->addOrUpdateAccount($userId, $phone, $label, $username);
-                $this->jobs->ensureSessionMonitorRunning($userId, $chatId, $lang);
-                $this->state->clearUserState($userId);
-                $this->api->sendMessage(
-                    $chatId,
-                    $this->translator->get('add_account_success', $lang, ['phone' => $phone, 'label' => $label])
-                );
-                $this->sendMainMenu($chatId, $userId, $lang);
-            } catch (Throwable $e) {
-                $this->api->sendMessage($chatId, $this->translator->get('add_account_error', $lang, [
-                    'error' => ErrorSanitizer::forUser($e, 'add_account_code'),
-                ]));
-            }
+            $this->jobs->dispatch([
+                'type' => 'login_code',
+                'chat_id' => $chatId,
+                'user_id' => $userId,
+                'lang' => $lang,
+                'phone' => $phone,
+                'code' => $cleanCode,
+                'session_path' => $sessionPath,
+                'progress_message_id' => $progressMsgId,
+            ]);
             return;
         }
 
@@ -810,23 +789,25 @@ final class UserFlowHandler
                 return;
             }
 
-            try {
-                $sessionPath = $this->accounts->sessionPath($userId, $phone);
-                $res = $this->mtproto->submitTwoFactorPassword($sessionPath, $text);
-                $label = (string) ($res['label'] ?? $phone);
-                $username = isset($res['username']) ? (string) $res['username'] : null;
-                $this->accounts->addOrUpdateAccount($userId, $phone, $label, $username);
-                $this->jobs->ensureSessionMonitorRunning($userId, $chatId, $lang);
-                $this->state->clearUserState($userId);
-                $this->api->sendMessage(
-                    $chatId,
-                    $this->translator->get('add_account_success', $lang, ['phone' => $phone, 'label' => $label])
-                );
-                $this->sendMainMenu($chatId, $userId, $lang);
-            } catch (Throwable $e) {
-                error_log('[TelegramAdderBot:add_account_2fa] ' . $e->getMessage());
-                $this->api->sendMessage($chatId, $this->translator->get('add_account_invalid_2fa', $lang));
-            }
+            $sent = $this->api->sendMessage(
+                $chatId,
+                $this->translator->get('add_account_verifying_2fa', $lang),
+                InlineKeyboard::make([[InlineKeyboard::button($this->translator->get('btn_cancel', $lang), 'flow:cancel')]])
+            );
+            $progressMsgId = (int) ($sent['result']['message_id'] ?? 0);
+            $sessionPath = $this->accounts->sessionPath($userId, $phone);
+            $this->state->setUserState($userId, 'add_account', 'verifying_2fa', ['phone' => $phone]);
+
+            $this->jobs->dispatch([
+                'type' => 'login_2fa',
+                'chat_id' => $chatId,
+                'user_id' => $userId,
+                'lang' => $lang,
+                'phone' => $phone,
+                'password' => $text,
+                'session_path' => $sessionPath,
+                'progress_message_id' => $progressMsgId,
+            ]);
         }
     }
 

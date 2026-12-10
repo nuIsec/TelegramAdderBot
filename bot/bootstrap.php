@@ -65,7 +65,7 @@ function createBotContainer(string $baseDir): array
 {
     $config = Config::fromEnv($baseDir);
     $db = new Connection($config);
-    (new Migrator($db, $baseDir))->migrate();
+    (new Migrator($db, $baseDir))->migrateIfNeeded();
 
     $crypto = new Crypto(
         $config->dbEncryptionKey,

@@ -38,15 +38,25 @@ final class MadelineProtoBridge implements MtprotoClientInterface
 
     public function startPhoneLogin(string $sessionPath, string $phone): array
     {
-        $api = $this->createClient($sessionPath);
-        $api->phoneLogin($phone);
-        $this->syncSession($sessionPath);
+        // Always start a fresh phone login from a completely clean session path so
+        // leftover IPC sockets, locks, or interrupted session caches never block or hang.
+        $this->accounts?->deleteStoredSessionByPath($sessionPath);
+        $this->purgeLocalSession($sessionPath);
 
-        if ($api->getAuthorization() === API::LOGGED_IN) {
-            return $this->authorizedResult($api, $phone);
+        try {
+            $api = $this->createClient($sessionPath, false);
+            $api->phoneLogin($phone);
+            $this->syncSession($sessionPath);
+
+            if ($api->getAuthorization() === API::LOGGED_IN) {
+                return $this->authorizedResult($api, $phone);
+            }
+
+            return ['status' => 'code_sent'];
+        } catch (Throwable $e) {
+            $this->purgeLocalSession($sessionPath);
+            throw $e;
         }
-
-        return ['status' => 'code_sent'];
     }
 
     public function submitPhoneCode(string $sessionPath, string $code): array
@@ -100,7 +110,11 @@ final class MadelineProtoBridge implements MtprotoClientInterface
         }
 
         $this->accounts?->restoreSessionByPath($sessionPath);
-        if (!file_exists($sessionPath)) {
+        if (
+            !file_exists($sessionPath)
+            && !file_exists($sessionPath . '.safe.php')
+            && !file_exists($sessionPath . '.lightState.php')
+        ) {
             return [
                 'authorized' => false,
                 'label' => '',
@@ -857,6 +871,11 @@ final class MadelineProtoBridge implements MtprotoClientInterface
             throw new RuntimeException('API_ID and API_HASH must be configured in .env.');
         }
 
+        $parent = dirname($sessionPath);
+        if (!is_dir($parent)) {
+            @mkdir($parent, 0700, true);
+        }
+
         if ($restoreFromDb) {
             $this->accounts?->restoreSessionByPath($sessionPath);
         }
@@ -867,9 +886,67 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                 ->setApiId($this->config->apiId)
                 ->setApiHash($this->config->apiHash)
         );
+        if (method_exists($settings, 'getConnection')) {
+            $conn = $settings->getConnection();
+            if (is_object($conn) && method_exists($conn, 'setIpv6')) {
+                $conn->setIpv6(false);
+            }
+        }
+        if (method_exists($settings, 'getIpc')) {
+            $ipc = $settings->getIpc();
+            if (is_object($ipc) && method_exists($ipc, 'setSlow')) {
+                $ipc->setSlow(false);
+            }
+        }
         $settings->getLogger()->setLevel(Logger::ERROR);
 
         return new API($sessionPath, $settings);
+    }
+
+    private function purgeLocalSession(string $sessionPath): void
+    {
+        if ($this->accounts !== null) {
+            try {
+                $this->accounts->purgeLocalSessionPath($sessionPath);
+                return;
+            } catch (Throwable $e) {
+                // Fallback to direct cleanup below
+            }
+        }
+
+        $siblings = glob($sessionPath . '.*');
+        if (is_array($siblings)) {
+            foreach ($siblings as $sibling) {
+                if (is_string($sibling)) {
+                    $this->removePathRecursively($sibling);
+                }
+            }
+        }
+        $this->removePathRecursively($sessionPath);
+    }
+
+    private function removePathRecursively(string $target): void
+    {
+        if (!file_exists($target) && !is_link($target)) {
+            return;
+        }
+        if (is_file($target) || is_link($target)) {
+            @unlink($target);
+            return;
+        }
+        if (!is_dir($target)) {
+            return;
+        }
+        $items = @scandir($target);
+        if (is_array($items)) {
+            foreach ($items as $item) {
+                if ($item === '.' || $item === '..') {
+                    continue;
+                }
+                $this->removePathRecursively($target . DIRECTORY_SEPARATOR . $item);
+            }
+        }
+        @rmdir($target);
     }
 
     private function syncSession(string $sessionPath): void

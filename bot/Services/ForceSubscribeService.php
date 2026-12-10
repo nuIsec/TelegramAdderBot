@@ -58,8 +58,7 @@ final class ForceSubscribeService
         }
 
         try {
-            $me = $this->api->getMe();
-            $botId = (int) ($me['id'] ?? 0);
+            $botId = $this->api->getBotId();
             $chat = $this->api->getChat($target);
             $chatId = $chat['id'] ?? $target;
             $member = $this->api->getChatMember($chatId, $botId);
@@ -109,8 +108,7 @@ final class ForceSubscribeService
             return false;
         }
         try {
-            $me = $this->api->getMe();
-            $botId = (int) ($me['id'] ?? 0);
+            $botId = $this->api->getBotId();
             $member = $this->api->getChatMember($target, $botId);
             $status = (string) ($member['status'] ?? 'left');
             return in_array($status, ['administrator', 'creator'], true);
@@ -131,24 +129,15 @@ final class ForceSubscribeService
             return [];
         }
 
-        $missing = [];
-        try {
-            $me = $this->api->getMe();
-            $botId = (int) ($me['id'] ?? 0);
-        } catch (Throwable $e) {
+        $channelsHash = sha1(json_encode(array_column($channels, 'id'), JSON_UNESCAPED_SLASHES) ?: '');
+        if ($this->state->isForceSubVerifiedCached($userId, $channelsHash)) {
             return [];
         }
 
+        $missing = [];
         foreach ($channels as $channel) {
             $chatId = $channel['id'];
             try {
-                // Ensure the bot is still a member/admin of the channel before enforcing it
-                $botMember = $this->api->getChatMember($chatId, $botId);
-                $botStatus = (string) ($botMember['status'] ?? 'left');
-                if (!in_array($botStatus, ['administrator', 'creator', 'member'], true)) {
-                    continue;
-                }
-
                 $userMember = $this->api->getChatMember($chatId, $userId);
                 $userStatus = (string) ($userMember['status'] ?? 'left');
                 if (in_array($userStatus, ['left', 'kicked'], true)) {
@@ -158,6 +147,10 @@ final class ForceSubscribeService
                 // If Telegram denies checking this channel (e.g. bot was removed), skip blocking users
                 continue;
             }
+        }
+
+        if ($missing === []) {
+            $this->state->setForceSubVerifiedCache($userId, $channelsHash, 45);
         }
 
         return $missing;
