@@ -6,6 +6,7 @@ namespace App\Handlers;
 
 use App\Config\Config;
 use App\Localization\Translator;
+use App\Services\ErrorSanitizer;
 use App\Services\ForceSubscribeService;
 use App\Storage\AccountRepository;
 use App\Storage\BotStateRepository;
@@ -75,23 +76,26 @@ final class AdminFlowHandler
         }
     }
 
-    public function handleCallback(string $callbackId, string $data, int $userId, int $chatId, int $messageId, string $lang): void
+    /**
+     * @return bool True if callback query was already answered within this method.
+     */
+    public function handleCallback(string $callbackId, string $data, int $userId, int $chatId, int $messageId, string $lang): bool
     {
         if (!$this->config->isAdmin($userId)) {
             $this->api->answerCallbackQuery($callbackId, $this->translator->get('admin_denied', $lang), true);
-            return;
+            return true;
         }
 
         if ($data === 'admin:home') {
             $this->state->clearUserState($userId);
             $this->showAdminHome($chatId, $userId, $lang, $messageId);
-            return;
+            return false;
         }
 
         if ($data === 'admin:fs') {
             $this->state->clearUserState($userId);
             $this->showForceSubMenu($chatId, $lang, $messageId);
-            return;
+            return false;
         }
 
         if ($data === 'admin:fs_add') {
@@ -104,19 +108,19 @@ final class AdminFlowHandler
                     [InlineKeyboard::button($this->translator->get('btn_back', $lang), 'admin:fs')],
                 ])
             );
-            return;
+            return false;
         }
 
         if ($data === 'admin:fs_remove') {
             $channels = $this->state->getForceSubChannels();
             if ($channels === []) {
                 $this->showForceSubMenu($chatId, $lang, $messageId);
-                return;
+                return false;
             }
             $rows = [];
             foreach ($channels as $ch) {
                 $label = (string) ($ch['title'] ?? $ch['username'] ?? $ch['id']);
-                $rows[] = [InlineKeyboard::button('[ ' . $label . ' ]', 'admin:fs_del:' . $ch['id'])];
+                $rows[] = [InlineKeyboard::button('📢 ' . $label, 'admin:fs_del:' . $ch['id'])];
             }
             $rows[] = [InlineKeyboard::button($this->translator->get('btn_back', $lang), 'admin:fs')];
 
@@ -126,7 +130,7 @@ final class AdminFlowHandler
                 $this->translator->get('admin_fs_choose_remove', $lang),
                 InlineKeyboard::make($rows)
             );
-            return;
+            return false;
         }
 
         if (str_starts_with($data, 'admin:fs_del:')) {
@@ -134,12 +138,12 @@ final class AdminFlowHandler
             $this->state->removeForceSubChannel($channelId);
             $this->api->answerCallbackQuery($callbackId, $this->translator->get('admin_fs_removed', $lang));
             $this->showForceSubMenu($chatId, $lang, $messageId);
-            return;
+            return true;
         }
 
         if ($data === 'admin:lang') {
             $this->showDefaultLangMenu($chatId, $lang, $messageId);
-            return;
+            return false;
         }
 
         if (str_starts_with($data, 'admin:set_lang:')) {
@@ -153,7 +157,7 @@ final class AdminFlowHandler
                 ])
             );
             $this->showDefaultLangMenu($chatId, $lang, $messageId);
-            return;
+            return true;
         }
 
         if ($data === 'admin:stats') {
@@ -181,7 +185,7 @@ final class AdminFlowHandler
                     [InlineKeyboard::button($this->translator->get('btn_back', $lang), 'admin:home')],
                 ])
             );
-            return;
+            return false;
         }
 
         if ($data === 'admin:maintenance') {
@@ -194,7 +198,7 @@ final class AdminFlowHandler
                 $this->translator->get('admin_maintenance_toggled', $lang, ['state' => $stateText])
             );
             $this->showAdminHome($chatId, $userId, $lang, $messageId);
-            return;
+            return true;
         }
 
         if ($data === 'admin:broadcast') {
@@ -207,17 +211,18 @@ final class AdminFlowHandler
                     [InlineKeyboard::button($this->translator->get('btn_back', $lang), 'admin:home')],
                 ])
             );
-            return;
+            return false;
         }
 
         if ($data === 'admin:broadcast_confirm') {
+            @set_time_limit(0);
             $userState = $this->state->getUserState($userId);
             $broadcastText = (string) ($userState['data']['message'] ?? '');
             $this->state->clearUserState($userId);
 
             if ($broadcastText === '') {
                 $this->showAdminHome($chatId, $userId, $lang, $messageId);
-                return;
+                return false;
             }
 
             $users = $this->state->getAllUsers();
@@ -236,18 +241,22 @@ final class AdminFlowHandler
                 }
             }
 
-            $this->api->editMessageText(
-                $chatId,
-                $messageId,
-                $this->translator->get('admin_broadcast_done', $lang, [
-                    'sent' => $sent,
-                    'failed' => $failed,
-                ]),
-                InlineKeyboard::make([
-                    [InlineKeyboard::button($this->translator->get('btn_back', $lang), 'admin:home')],
-                ])
-            );
+            $doneText = $this->translator->get('admin_broadcast_done', $lang, [
+                'sent' => $sent,
+                'failed' => $failed,
+            ]);
+            $markup = InlineKeyboard::make([
+                [InlineKeyboard::button($this->translator->get('btn_back', $lang), 'admin:home')],
+            ]);
+
+            try {
+                $this->api->editMessageText($chatId, $messageId, $doneText, $markup);
+            } catch (Throwable) {
+                $this->api->sendMessage($chatId, $doneText, $markup);
+            }
         }
+
+        return false;
     }
 
     public function handleStatefulMessage(array $userState, int $userId, int $chatId, string $text, string $lang): void
@@ -267,9 +276,13 @@ final class AdminFlowHandler
                 if ($reason === 'bot_not_in_channel') {
                     $msg = $this->translator->get('admin_fs_bot_not_in_channel', $lang, ['channel' => $text]);
                 } else {
+                    $errDetail = (string) ($res['error'] ?? 'Invalid channel');
+                    if (str_contains(strtolower($errDetail), 'sqlstate') || str_contains(strtolower($errDetail), 'pdo')) {
+                        $errDetail = ErrorSanitizer::forUser(new \RuntimeException($errDetail), 'admin_fs_add');
+                    }
                     $msg = $this->translator->get('admin_fs_check_error', $lang, [
                         'channel' => $text,
-                        'error' => (string) ($res['error'] ?? 'Invalid channel'),
+                        'error' => $errDetail,
                     ]);
                 }
                 $this->api->sendMessage(
@@ -364,10 +377,17 @@ final class AdminFlowHandler
     private function showDefaultLangMenu(int $chatId, string $lang, ?int $editMessageId = null): void
     {
         $currentDefault = $this->state->getDefaultLanguage();
-        $btn = function (string $code) use ($currentDefault): array {
+        $flags = [
+            'en' => '🇺🇸',
+            'ar' => '🇸🇦',
+            'es' => '🇪🇸',
+            'ru' => '🇷🇺',
+            'zh' => '🇨🇳',
+        ];
+        $btn = function (string $code) use ($currentDefault, $flags): array {
             $label = $this->translator->languageLabel($code);
-            $prefix = $currentDefault === $code ? '* ' : '';
-            return InlineKeyboard::button('[ ' . $prefix . $label . ' ]', 'admin:set_lang:' . $code);
+            $prefix = $currentDefault === $code ? '✅ ' : ($flags[$code] ?? '🌐') . ' ';
+            return InlineKeyboard::button($prefix . $label, 'admin:set_lang:' . $code);
         };
 
         $markup = InlineKeyboard::make([

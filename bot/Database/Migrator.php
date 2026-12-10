@@ -138,6 +138,14 @@ final class Migrator
                 status VARCHAR(32) NOT NULL DEFAULT 'pending',
                 created_at VARCHAR(64) NOT NULL
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+            "CREATE TABLE IF NOT EXISTS extracted_lists (
+                user_id BIGINT NOT NULL PRIMARY KEY,
+                source_target VARCHAR(255) NOT NULL DEFAULT '',
+                members_count INT NOT NULL DEFAULT 0,
+                payload_json LONGTEXT NOT NULL,
+                updated_at VARCHAR(64) NOT NULL
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
         ];
     }
 }

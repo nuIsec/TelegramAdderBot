@@ -27,7 +27,7 @@ final class ForceSubscribeService
     public function normalizeChannelInput(string $input): string
     {
         $clean = trim($input);
-        if (preg_match('#^(?:https?://)?t\.me/([A-Za-z0-9_]{3,})$#i', $clean, $m)) {
+        if (preg_match('#^(?:https?://)?(?:t|telegram)\.me/([A-Za-z0-9_]{3,})/?$#i', $clean, $m)) {
             return '@' . $m[1];
         }
         if (preg_match('/^-?\d+$/', $clean)) {

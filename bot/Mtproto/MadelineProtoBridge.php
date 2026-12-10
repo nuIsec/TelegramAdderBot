@@ -15,14 +15,13 @@ use RuntimeException;
 use Throwable;
 
 /**
- * MadelineProto MTProto implementation porting the Python Telethon workflow from:
- * - manager.py: phone session login, session authorization checks, session file isolation
- * - run.py: target group/channel resolution (username, invite link, or numeric ID),
- *   participant iteration, and member invitations with configurable delay.
- *
- * Requirements:
- * - PHP 8.6 (or 8.2+) with Composer package "danog/madelineproto" installed (`composer install`).
- * - Valid API_ID and API_HASH in .env (from https://my.telegram.org).
+ * MadelineProto MTProto implementation porting workflows from Python Telethon/Pyrogram
+ * (main.py and bd71zone.py):
+ * - Phone/OTP/2FA session management with encrypted DB archive sync
+ * - Group/channel member extraction with automatic access_hash & status capture
+ * - Multi-query search sweep & hidden-member scraping via message history senders
+ * - Direct user_id + access_hash (InputUser) invitation with RPC peer resolution fallback
+ *   and granular FloodWait / PeerFlood / UserPrivacyRestricted / PeerIdInvalid handling
  */
 final class MadelineProtoBridge implements MtprotoClientInterface
 {
@@ -122,100 +121,106 @@ final class MadelineProtoBridge implements MtprotoClientInterface
 
         $members = [];
         $seen = [];
+        $lastBucket = 0;
+
+        $reportProgress = static function (int $percent, int $count, int $total) use ($onProgress, &$lastBucket): void {
+            $bucket = (int) (floor(min(95, max(0, $percent)) / 10) * 10);
+            if ($bucket > $lastBucket) {
+                $lastBucket = $bucket;
+                $onProgress($bucket, $count, $total);
+            }
+        };
+
+        $participantsRestricted = false;
+        $reportedTotal = 0;
 
         if (in_array($type, ['supergroup', 'channel'], true)) {
             $offset = 0;
             $limit = 200;
-            $total = 0;
-            $lastBucket = 0;
 
             while (true) {
-                $res = $api->channels->getParticipants(
-                    channel: $peer,
-                    filter: ['_' => 'channelParticipantsRecent'],
-                    offset: $offset,
-                    limit: $limit,
-                    hash: 0,
-                );
+                try {
+                    $res = $api->channels->getParticipants(
+                        channel: $peer,
+                        filter: ['_' => 'channelParticipantsRecent'],
+                        offset: $offset,
+                        limit: $limit,
+                        hash: 0,
+                    );
+                } catch (RPCErrorException $e) {
+                    if ($this->isHiddenMembersError($e->rpc)) {
+                        $participantsRestricted = true;
+                        break;
+                    }
+                    throw $e;
+                }
 
-                if ($total === 0) {
-                    $total = max(1, (int) ($res['count'] ?? 0));
+                if ($reportedTotal === 0) {
+                    $reportedTotal = max(0, (int) ($res['count'] ?? 0));
                 }
 
                 $users = $res['users'] ?? [];
+                $participants = $res['participants'] ?? [];
                 if (!is_array($users) || $users === []) {
                     break;
                 }
 
-                foreach ($users as $user) {
-                    if (!is_array($user) || !isset($user['id'])) {
-                        continue;
-                    }
-                    $uid = (int) $user['id'];
-                    if (isset($seen[$uid])) {
-                        continue;
-                    }
-                    $seen[$uid] = true;
-                    $members[] = [
-                        'user_id' => $uid,
-                        'username' => (string) ($user['username'] ?? ''),
-                        'first_name' => (string) ($user['first_name'] ?? ''),
-                        'last_name' => (string) ($user['last_name'] ?? ''),
-                        'is_bot' => !empty($user['bot']),
-                    ];
-                }
+                $this->appendUsers($members, $seen, $users);
 
-                $batchCount = count($res['participants'] ?? $users);
+                $batchCount = is_array($participants) && $participants !== []
+                    ? count($participants)
+                    : count($users);
+                if ($batchCount <= 0) {
+                    break;
+                }
                 $offset += $batchCount;
 
-                $percent = min(90, (int) floor((count($members) / max(1, $total)) * 100));
-                $bucket = (int) (floor($percent / 10) * 10);
-                if ($bucket > $lastBucket) {
-                    $lastBucket = $bucket;
-                    $onProgress($bucket, count($members), $total);
-                }
+                $denom = max(1, $reportedTotal, count($members));
+                $reportProgress((int) floor((count($members) / $denom) * 80), count($members), $reportedTotal);
 
-                if ($batchCount < $limit || count($members) >= $total) {
+                if ($batchCount < $limit || ($reportedTotal > 0 && count($members) >= $reportedTotal)) {
                     break;
                 }
 
-                usleep(300000);
+                usleep(250000);
+            }
+
+            // If channelParticipantsRecent was capped below reportedTotal (common in big supergroups),
+            // sweep ChannelParticipantsSearch across alphanumeric queries like main.py option 2.
+            if (!$participantsRestricted && $reportedTotal > count($members) && count($members) >= 180) {
+                $this->sweepParticipantsBySearch($api, $peer, $members, $seen, $reportedTotal, $reportProgress);
             }
         } else {
             // Basic group chat fallback via getPwrChat (mirrors Telethon iter_participants on Chat)
-            $pwr = $api->getPwrChat($peer);
-            $participants = $pwr['participants'] ?? [];
-            $total = max(1, count($participants));
-            $lastBucket = 0;
+            try {
+                $pwr = $api->getPwrChat($peer);
+                $participants = $pwr['participants'] ?? [];
+                $total = max(1, count($participants));
 
-            foreach ($participants as $entry) {
-                $user = $entry['user'] ?? $entry;
-                if (!is_array($user) || !isset($user['id'])) {
-                    continue;
+                foreach ($participants as $entry) {
+                    $user = is_array($entry['user'] ?? null) ? $entry['user'] : $entry;
+                    if (is_array($user)) {
+                        $this->appendUsers($members, $seen, [$user]);
+                    }
+                    $reportProgress((int) floor((count($members) / $total) * 90), count($members), $total);
                 }
-                $uid = (int) $user['id'];
-                if (isset($seen[$uid])) {
-                    continue;
-                }
-                $seen[$uid] = true;
-                $members[] = [
-                    'user_id' => $uid,
-                    'username' => (string) ($user['username'] ?? ''),
-                    'first_name' => (string) ($user['first_name'] ?? ''),
-                    'last_name' => (string) ($user['last_name'] ?? ''),
-                    'is_bot' => !empty($user['bot']),
-                ];
-
-                $percent = min(90, (int) floor((count($members) / $total) * 100));
-                $bucket = (int) (floor($percent / 10) * 10);
-                if ($bucket > $lastBucket) {
-                    $lastBucket = $bucket;
-                    $onProgress($bucket, count($members), $total);
+            } catch (RPCErrorException $e) {
+                if ($this->isHiddenMembersError($e->rpc)) {
+                    $participantsRestricted = true;
+                } else {
+                    throw $e;
                 }
             }
         }
 
+        // Fallback: hidden-member scraping via message history senders (main.py option 3 / bd71zone.py option 13)
+        if ($participantsRestricted || $members === []) {
+            $this->scrapeUsersFromHistory($api, $peer, $members, $seen, $reportProgress);
+        }
+
+        $this->syncSession($sessionPath);
         $onProgress(100, count($members), count($members));
+
         return $members;
     }
 
@@ -233,42 +238,118 @@ final class MadelineProtoBridge implements MtprotoClientInterface
 
         $total = count($memberRefs);
         $added = 0;
+        $alreadyIn = 0;
+        $privacyRestricted = 0;
         $failed = 0;
+        $stoppedReason = null;
         $lastBucket = -1;
 
-        foreach ($memberRefs as $index => $memberRef) {
+        foreach ($memberRefs as $index => $rawRef) {
+            // Skip explicit bot records to avoid wasting flood quota
+            if (is_array($rawRef) && !empty($rawRef['is_bot'])) {
+                $processed = $index + 1;
+                $this->emitAddProgress($processed, $total, $lastBucket, $onProgress);
+                continue;
+            }
+
             try {
-                if (in_array($type, ['supergroup', 'channel'], true)) {
-                    $api->channels->inviteToChannel(
-                        channel: $peer,
-                        users: [$memberRef],
-                    );
-                } else {
-                    $chatId = (int) ($info['Chat']['id'] ?? $info['bot_api_id'] ?? 0);
-                    $api->messages->addChatUser(
-                        chat_id: $chatId,
-                        user_id: $memberRef,
-                        fwd_limit: 50,
-                    );
+                $inputUser = $this->resolveInputUser($api, $rawRef);
+                if ($inputUser === null) {
+                    $failed++;
+                    $processed = $index + 1;
+                    $this->emitAddProgress($processed, $total, $lastBucket, $onProgress);
+                    continue;
                 }
-                $added++;
-            } catch (RPCErrorException $e) {
-                if (preg_match('/FLOOD_WAIT_(\d+)/', $e->rpc, $m)) {
-                    $wait = min(120, (int) $m[1] + 1);
-                    sleep($wait);
+
+                $fallbackUsername = $this->extractUsernameRef($rawRef);
+                $retriedWithUsername = false;
+                $attempt = 0;
+                while (true) {
+                    $attempt++;
+                    try {
+                        if (in_array($type, ['supergroup', 'channel'], true)) {
+                            $api->channels->inviteToChannel(
+                                channel: $peer,
+                                users: [$inputUser],
+                            );
+                        } else {
+                            $chatId = abs((int) ($info['Chat']['id'] ?? $info['chat_id'] ?? $info['bot_api_id'] ?? 0));
+                            $api->messages->addChatUser(
+                                chat_id: $chatId,
+                                user_id: $inputUser,
+                                fwd_limit: 50,
+                            );
+                        }
+                        $added++;
+                        break;
+                    } catch (RPCErrorException $e) {
+                        $rpc = (string) $e->rpc;
+
+                        if ($rpc === 'USER_ALREADY_PARTICIPANT') {
+                            $alreadyIn++;
+                            break;
+                        }
+
+                        if ($rpc === 'USER_PRIVACY_RESTRICTED') {
+                            $privacyRestricted++;
+                            break;
+                        }
+
+                        if ($rpc === 'PEER_FLOOD') {
+                            $stoppedReason = 'PEER_FLOOD';
+                            break 2;
+                        }
+
+                        if (preg_match('/FLOOD_WAIT_(\d+)/', $rpc, $m)) {
+                            $wait = (int) $m[1];
+                            if ($wait <= 45 && $attempt === 1) {
+                                sleep($wait + 1);
+                                continue;
+                            }
+                            $stoppedReason = 'FLOOD_WAIT_' . $wait;
+                            break 2;
+                        }
+
+                        if (
+                            str_contains($rpc, 'CHAT_ADMIN_REQUIRED')
+                            || str_contains($rpc, 'USER_BANNED_IN_CHANNEL')
+                            || str_contains($rpc, 'CHANNEL_PRIVATE')
+                            || str_contains($rpc, 'AUTH_KEY_UNREGISTERED')
+                            || str_contains($rpc, 'SESSION_REVOKED')
+                            || str_contains($rpc, 'SESSION_EXPIRED')
+                        ) {
+                            $stoppedReason = $rpc;
+                            break 2;
+                        }
+
+                        // Cross-account access_hash mismatch rescue: if user_id + access_hash came from a
+                        // different session and @username is available, retry once by resolving @username.
+                        if (
+                            !$retriedWithUsername
+                            && $fallbackUsername !== null
+                            && is_array($inputUser)
+                            && (str_contains($rpc, 'USER_ID_INVALID') || str_contains($rpc, 'PEER_ID_INVALID'))
+                        ) {
+                            $retriedWithUsername = true;
+                            $resolvedByName = $this->resolveUsernameOnly($api, $fallbackUsername);
+                            if ($resolvedByName !== null) {
+                                $inputUser = $resolvedByName;
+                                continue;
+                            }
+                        }
+
+                        // Per-user errors (PEER_ID_INVALID, USER_ID_INVALID, INPUT_USER_DEACTIVATED,
+                        // USER_NOT_MUTUAL_CONTACT, USER_CHANNELS_TOO_MUCH, USER_KICKED, USERNAME_NOT_OCCUPIED)
+                        $failed++;
+                        break;
+                    }
                 }
-                $failed++;
             } catch (Throwable) {
                 $failed++;
             }
 
             $processed = $index + 1;
-            $percent = $total > 0 ? (int) floor(($processed / $total) * 100) : 100;
-            $bucket = (int) (floor($percent / 10) * 10);
-            if ($bucket > $lastBucket) {
-                $lastBucket = $bucket;
-                $onProgress($bucket, $processed, $total);
-            }
+            $this->emitAddProgress($processed, $total, $lastBucket, $onProgress);
 
             if ($processed < $total && $delaySeconds > 0) {
                 sleep($delaySeconds);
@@ -279,10 +360,314 @@ final class MadelineProtoBridge implements MtprotoClientInterface
             $onProgress(100, $total, $total);
         }
 
+        $this->syncSession($sessionPath);
+
         return [
             'added' => $added,
+            'already_in' => $alreadyIn,
+            'privacy_restricted' => $privacyRestricted,
             'failed' => $failed,
+            'stopped_reason' => $stoppedReason,
         ];
+    }
+
+    /**
+     * @param array<int, array<string, mixed>> $members
+     * @param array<int, bool> $seen
+     * @param array<int, mixed> $users
+     */
+    private function appendUsers(array &$members, array &$seen, array $users): void
+    {
+        foreach ($users as $user) {
+            if (!is_array($user) || !isset($user['id'])) {
+                continue;
+            }
+            if (!empty($user['deleted'])) {
+                continue;
+            }
+
+            $uid = (int) $user['id'];
+            if ($uid <= 0 || isset($seen[$uid])) {
+                continue;
+            }
+            $seen[$uid] = true;
+
+            $accessHash = isset($user['access_hash']) && $user['access_hash'] !== ''
+                ? (string) $user['access_hash']
+                : '';
+
+            $members[] = [
+                'user_id' => $uid,
+                'access_hash' => $accessHash,
+                'username' => (string) ($user['username'] ?? ''),
+                'first_name' => (string) ($user['first_name'] ?? ''),
+                'last_name' => (string) ($user['last_name'] ?? ''),
+                'status' => $this->formatUserStatus($user['status'] ?? null),
+                'is_bot' => !empty($user['bot']),
+            ];
+        }
+    }
+
+    /**
+     * Sweeps ChannelParticipantsSearch queries like main.py option 2 when recent participant fetch is capped.
+     *
+     * @param array<int, array<string, mixed>> $members
+     * @param array<int, bool> $seen
+     * @param callable(int, int, int): void $reportProgress
+     */
+    private function sweepParticipantsBySearch(
+        API $api,
+        mixed $peer,
+        array &$members,
+        array &$seen,
+        int $reportedTotal,
+        callable $reportProgress
+    ): void {
+        $queries = array_merge(range('a', 'z'), array_map('strval', range(0, 9)));
+        $limit = 200;
+
+        foreach ($queries as $qIdx => $query) {
+            $offset = 0;
+            while (true) {
+                try {
+                    $res = $api->channels->getParticipants(
+                        channel: $peer,
+                        filter: ['_' => 'channelParticipantsSearch', 'q' => $query],
+                        offset: $offset,
+                        limit: $limit,
+                        hash: 0,
+                    );
+                } catch (RPCErrorException $e) {
+                    if (preg_match('/FLOOD_WAIT_(\d+)/', (string) $e->rpc, $m) && (int) $m[1] <= 15) {
+                        sleep((int) $m[1] + 1);
+                        continue;
+                    }
+                    return;
+                } catch (Throwable) {
+                    return;
+                }
+
+                $users = $res['users'] ?? [];
+                $participants = $res['participants'] ?? [];
+                if (!is_array($users) || $users === []) {
+                    break;
+                }
+
+                $this->appendUsers($members, $seen, $users);
+                $batchCount = is_array($participants) && $participants !== []
+                    ? count($participants)
+                    : count($users);
+
+                if ($batchCount < $limit || $offset >= 1000 || count($members) >= $reportedTotal) {
+                    break;
+                }
+                $offset += $batchCount;
+                usleep(200000);
+            }
+
+            $pct = 80 + (int) floor((($qIdx + 1) / count($queries)) * 15);
+            $reportProgress($pct, count($members), $reportedTotal);
+            usleep(200000);
+        }
+    }
+
+    /**
+     * Scrapes unique message senders from chat history when participant list is hidden
+     * (mirrors main.py option 3 & bd71zone.py option 13).
+     *
+     * @param array<int, array<string, mixed>> $members
+     * @param array<int, bool> $seen
+     * @param callable(int, int, int): void $reportProgress
+     */
+    private function scrapeUsersFromHistory(
+        API $api,
+        mixed $peer,
+        array &$members,
+        array &$seen,
+        callable $reportProgress
+    ): void {
+        $offsetId = 0;
+        $maxPages = 40; // Up to 4,000 recent messages
+        $limit = 100;
+
+        for ($page = 0; $page < $maxPages; $page++) {
+            try {
+                $history = $api->messages->getHistory(
+                    peer: $peer,
+                    offset_id: $offsetId,
+                    offset_date: 0,
+                    add_offset: 0,
+                    limit: $limit,
+                    max_id: 0,
+                    min_id: 0,
+                    hash: 0,
+                );
+            } catch (RPCErrorException $e) {
+                if (preg_match('/FLOOD_WAIT_(\d+)/', (string) $e->rpc, $m) && (int) $m[1] <= 15) {
+                    sleep((int) $m[1] + 1);
+                    continue;
+                }
+                break;
+            } catch (Throwable) {
+                break;
+            }
+
+            $users = $history['users'] ?? [];
+            if (is_array($users) && $users !== []) {
+                $this->appendUsers($members, $seen, $users);
+            }
+
+            $messages = $history['messages'] ?? [];
+            if (!is_array($messages) || $messages === []) {
+                break;
+            }
+
+            $lastMsg = end($messages);
+            $nextOffsetId = is_array($lastMsg) ? (int) ($lastMsg['id'] ?? 0) : 0;
+            if ($nextOffsetId <= 0 || $nextOffsetId === $offsetId) {
+                break;
+            }
+            $offsetId = $nextOffsetId;
+
+            $pct = (int) floor((($page + 1) / $maxPages) * 90);
+            $reportProgress($pct, count($members), count($members));
+
+            if (count($messages) < $limit) {
+                break;
+            }
+
+            usleep(220000);
+        }
+    }
+
+    /**
+     * Resolves a target member record (user_id + access_hash or @username) into an MTProto InputUser.
+     * Mirrors bd71zone.py resolve_peer(int(user_id)) & main.py InputPeerUser(user_id, access_hash).
+     */
+    private function resolveInputUser(API $api, mixed $rawRef): mixed
+    {
+        $uid = null;
+        $accessHash = '';
+        $username = null;
+
+        if (is_array($rawRef)) {
+            if (isset($rawRef['user_id']) && $rawRef['user_id'] !== null && $rawRef['user_id'] !== '') {
+                $uid = (int) $rawRef['user_id'];
+            }
+            if (isset($rawRef['access_hash']) && $rawRef['access_hash'] !== null) {
+                $accessHash = trim((string) $rawRef['access_hash']);
+            }
+            if (!empty($rawRef['username'])) {
+                $username = '@' . ltrim((string) $rawRef['username'], '@');
+            }
+        } elseif (is_int($rawRef) || (is_string($rawRef) && preg_match('/^\d+$/', trim($rawRef)))) {
+            $uid = (int) $rawRef;
+        } elseif (is_string($rawRef) && trim($rawRef) !== '') {
+            $username = '@' . ltrim(trim($rawRef), '@');
+        }
+
+        // Fast path: direct InputUser constructed from extracted user_id + access_hash
+        if ($uid !== null && $uid > 0 && $accessHash !== '' && preg_match('/^-?\d+$/', $accessHash) && $accessHash !== '0') {
+            return [
+                '_' => 'inputUser',
+                'user_id' => $uid,
+                'access_hash' => (int) $accessHash,
+            ];
+        }
+
+        // Fallback 1: resolve peer by user_id from MadelineProto peer cache / Telegram
+        if ($uid !== null && $uid > 0) {
+            try {
+                $userInfo = $api->getInfo($uid);
+                $resolvedHash = $userInfo['User']['access_hash'] ?? null;
+                if ($resolvedHash !== null && $resolvedHash !== '') {
+                    return [
+                        '_' => 'inputUser',
+                        'user_id' => $uid,
+                        'access_hash' => (int) $resolvedHash,
+                    ];
+                }
+            } catch (Throwable) {
+                // Try username fallback below if available
+            }
+        }
+
+        // Fallback 2: resolve via @username
+        if ($username !== null) {
+            return $this->resolveUsernameOnly($api, $username);
+        }
+
+        return null;
+    }
+
+    private function extractUsernameRef(mixed $rawRef): ?string
+    {
+        if (is_array($rawRef) && !empty($rawRef['username'])) {
+            $clean = ltrim(trim((string) $rawRef['username']), '@');
+            return $clean !== '' ? '@' . $clean : null;
+        }
+        if (is_string($rawRef)) {
+            $clean = trim($rawRef);
+            if ($clean !== '' && !preg_match('/^\d+$/', $clean)) {
+                return '@' . ltrim($clean, '@');
+            }
+        }
+        return null;
+    }
+
+    private function resolveUsernameOnly(API $api, string $username): mixed
+    {
+        try {
+            $userInfo = $api->getInfo($username);
+            $resolvedId = (int) ($userInfo['User']['id'] ?? 0);
+            $resolvedHash = $userInfo['User']['access_hash'] ?? null;
+            if ($resolvedId > 0 && $resolvedHash !== null && $resolvedHash !== '') {
+                return [
+                    '_' => 'inputUser',
+                    'user_id' => $resolvedId,
+                    'access_hash' => (int) $resolvedHash,
+                ];
+            }
+            return $username;
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    private function formatUserStatus(mixed $status): string
+    {
+        if (!is_array($status) || empty($status['_'])) {
+            return 'hidden';
+        }
+
+        return match ((string) $status['_']) {
+            'userStatusOnline' => 'online',
+            'userStatusRecently' => 'recently',
+            'userStatusLastWeek' => 'last_week',
+            'userStatusLastMonth' => 'last_month',
+            'userStatusOffline' => isset($status['was_online'])
+                ? 'offline:' . gmdate('Y-m-d H:i:s', (int) $status['was_online'])
+                : 'offline',
+            default => 'hidden',
+        };
+    }
+
+    private function isHiddenMembersError(string $rpc): bool
+    {
+        return str_contains($rpc, 'CHAT_ADMIN_REQUIRED')
+            || str_contains($rpc, 'CHANNEL_INVALID')
+            || str_contains($rpc, 'USER_NOT_PARTICIPANT');
+    }
+
+    /** @param callable(int, int, int): void $onProgress */
+    private function emitAddProgress(int $processed, int $total, int &$lastBucket, callable $onProgress): void
+    {
+        $percent = $total > 0 ? (int) floor(($processed / $total) * 100) : 100;
+        $bucket = (int) (floor($percent / 10) * 10);
+        if ($bucket > $lastBucket) {
+            $lastBucket = $bucket;
+            $onProgress($bucket, $processed, $total);
+        }
     }
 
     private function createClient(string $sessionPath): API
@@ -326,7 +711,7 @@ final class MadelineProtoBridge implements MtprotoClientInterface
     }
 
     /**
-     * Ports run.py group_entity(): resolves @username, t.me link, invite link, or numeric ID.
+     * Resolves @username, t.me/telegram.me link, invite link, or numeric ID.
      */
     private function resolveTargetPeer(API $api, string $target): mixed
     {
@@ -335,8 +720,10 @@ final class MadelineProtoBridge implements MtprotoClientInterface
             throw new RuntimeException('Target group or channel cannot be empty.');
         }
 
-        if (preg_match('#^(?:https?://)?t\.me/\+([A-Za-z0-9_-]+)$#i', $clean, $m) ||
-            preg_match('#^(?:https?://)?t\.me/joinchat/([A-Za-z0-9_-]+)$#i', $clean, $m)) {
+        if (
+            preg_match('#^(?:https?://)?(?:t|telegram)\.me/\+([A-Za-z0-9_-]+)$#i', $clean, $m)
+            || preg_match('#^(?:https?://)?(?:t|telegram)\.me/joinchat/([A-Za-z0-9_-]+)$#i', $clean, $m)
+        ) {
             $hash = $m[1];
             try {
                 $updates = $api->messages->importChatInvite(hash: $hash);
@@ -355,7 +742,7 @@ final class MadelineProtoBridge implements MtprotoClientInterface
             }
         }
 
-        if (preg_match('#^(?:https?://)?t\.me/([A-Za-z0-9_]{3,})$#i', $clean, $m)) {
+        if (preg_match('#^(?:https?://)?(?:t|telegram)\.me/([A-Za-z0-9_]{3,})$#i', $clean, $m)) {
             $clean = '@' . $m[1];
         }
 

@@ -11,6 +11,9 @@ if (PHP_SAPI !== 'cli') {
     exit(1);
 }
 
+@ignore_user_abort(true);
+@set_time_limit(0);
+
 /** @var array<string, mixed> $container */
 $container = require __DIR__ . '/bot/bootstrap.php';
 $api = $container['api'];
@@ -30,7 +33,8 @@ while (true) {
             $app->handleUpdate($update);
         }
     } catch (Throwable $e) {
-        fwrite(STDERR, '[Poll Error] ' . $e->getMessage() . "\n");
+        error_log('[TelegramAdderBot Poll] ' . get_class($e) . ': ' . $e->getMessage());
+        fwrite(STDERR, "[Poll Error] Check server error_log for details.\n");
         sleep(3);
     }
 }

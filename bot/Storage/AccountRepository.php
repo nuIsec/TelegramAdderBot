@@ -254,12 +254,12 @@ final class AccountRepository
             new RecursiveDirectoryIterator($sessionPath, RecursiveDirectoryIterator::SKIP_DOTS)
         );
         foreach ($iterator as $fileInfo) {
-            if (!$fileInfo->isFile()) {
+            if (!$fileInfo->isFile() || $fileInfo->isLink() || !$fileInfo->isReadable()) {
                 continue;
             }
             $full = $fileInfo->getPathname();
             $rel = str_replace('\\', '/', substr($full, $baseLen));
-            $content = file_get_contents($full);
+            $content = @file_get_contents($full);
             if ($content !== false) {
                 $files[$rel] = base64_encode($content);
             }

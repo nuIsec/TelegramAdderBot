@@ -84,8 +84,10 @@ final class BotApplication
         }
 
         if (str_starts_with($data, 'admin:')) {
-            $this->adminFlow->handleCallback($callbackId, $data, $userId, $chatId, $messageId, $lang);
-            $this->api->answerCallbackQuery($callbackId);
+            $answered = $this->adminFlow->handleCallback($callbackId, $data, $userId, $chatId, $messageId, $lang);
+            if (!$answered) {
+                $this->api->answerCallbackQuery($callbackId);
+            }
             return;
         }
 
@@ -197,7 +199,7 @@ final class BotApplication
                 $url = 'https://t.me/' . ltrim((string) $ch['username'], '@');
             }
             if ($url !== '') {
-                $rows[] = [InlineKeyboard::urlButton('[ ' . $title . ' ]', $url)];
+                $rows[] = [InlineKeyboard::urlButton('📢 ' . $title, $url)];
             }
         }
         $rows[] = [InlineKeyboard::button($this->translator->get('btn_check_sub', $lang), 'fs:check')];

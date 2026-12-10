@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace App\Mtproto;
 
 /**
- * Contract for MTProto user-session operations ported from Python Telethon
- * (manager.py and run.py) to PHP (MadelineProto).
+ * Contract for MTProto user-session operations ported from Python Telethon/Pyrogram
+ * (main.py and bd71zone.py) to PHP (MadelineProto).
  */
 interface MtprotoClientInterface
 {
@@ -41,20 +41,35 @@ interface MtprotoClientInterface
     public function checkSession(string $sessionPath): array;
 
     /**
-     * Extracts member records from a target group or channel, invoking $onProgress($percent, $collected, $total)
-     * as extraction advances from 0% to 100%.
+     * Extracts member records (including access_hash and status) from a target group or channel,
+     * falling back to search queries and message-history sender scraping when member lists are hidden.
      *
      * @param callable(int, int, int): void $onProgress
-     * @return array<int, array{user_id: int|string, username: string, first_name: string, last_name: string, is_bot: bool}>
+     * @return array<int, array{
+     *   user_id: int|string,
+     *   access_hash: string,
+     *   username: string,
+     *   first_name: string,
+     *   last_name: string,
+     *   status: string,
+     *   is_bot: bool
+     * }>
      */
     public function extractMembers(string $sessionPath, string $target, callable $onProgress): array;
 
     /**
-     * Adds user IDs/usernames to the target group or channel with a configurable delay in seconds.
+     * Adds user targets (user_id + access_hash or @username) to the target group or channel
+     * with a configurable delay in seconds and detailed Telegram RPC error tracking.
      *
-     * @param array<int, int|string> $memberRefs
+     * @param array<int, int|string|array{user_id?: int|string|null, access_hash?: int|string|null, username?: ?string, is_bot?: bool}> $memberRefs
      * @param callable(int, int, int): void $onProgress
-     * @return array{added: int, failed: int}
+     * @return array{
+     *   added: int,
+     *   already_in: int,
+     *   privacy_restricted: int,
+     *   failed: int,
+     *   stopped_reason: ?string
+     * }
      */
     public function addMembers(
         string $sessionPath,

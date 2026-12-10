@@ -9,6 +9,7 @@ use App\Localization\Translator;
 use App\Mtproto\MtprotoClientInterface;
 use App\Services\BackgroundJobService;
 use App\Services\CsvExportService;
+use App\Services\ErrorSanitizer;
 use App\Services\ForceSubscribeService;
 use App\Storage\AccountRepository;
 use App\Storage\BotStateRepository;
@@ -19,12 +20,14 @@ use Throwable;
 /**
  * Handles all user-facing bot menus, commands, callbacks, and multi-step flows:
  * - Add Account (phone -> OTP -> optional 2FA)
- * - Extracting IDs (target group/channel -> live 0%-100% bar -> ids.csv -> immediate unlink)
- * - Add Members (select account -> target group/channel -> admin notice + Back/Next -> delay -> Confirm)
+ * - Extract IDs (target group/channel -> live 0%-100% bar -> ids.csv with access_hash -> immediate unlink + DB save)
+ * - Add Members (select account -> target group/channel -> admin notice + Back/Next -> delay -> Confirm -> last extracted / ids.csv / source)
  * - Information & Language switching
  */
 final class UserFlowHandler
 {
+    private const MAX_CSV_BYTES = 5_242_880; // 5 MB
+
     public function __construct(
         private readonly Config $config,
         private readonly BotApiClient $api,
@@ -74,15 +77,15 @@ final class UserFlowHandler
     {
         $rows = [
             [
-                InlineKeyboard::button('[ English (EN) ]', 'lang:set:en'),
-                InlineKeyboard::button('[ العربية (AR) ]', 'lang:set:ar'),
+                InlineKeyboard::button('🇺🇸 English (EN)', 'lang:set:en'),
+                InlineKeyboard::button('🇸🇦 العربية (AR)', 'lang:set:ar'),
             ],
             [
-                InlineKeyboard::button('[ Español (ES) ]', 'lang:set:es'),
-                InlineKeyboard::button('[ Русский (RU) ]', 'lang:set:ru'),
+                InlineKeyboard::button('🇪🇸 Español (ES)', 'lang:set:es'),
+                InlineKeyboard::button('🇷🇺 Русский (RU)', 'lang:set:ru'),
             ],
             [
-                InlineKeyboard::button('[ 中文 (ZH) ]', 'lang:set:zh'),
+                InlineKeyboard::button('🇨🇳 中文 (ZH)', 'lang:set:zh'),
             ],
             [
                 InlineKeyboard::button($this->translator->get('btn_main_menu', $lang), 'menu:home'),
@@ -161,7 +164,7 @@ final class UserFlowHandler
 
         $rows = [];
         foreach ($saved as $index => $account) {
-            $label = '[ ' . $account['phone'] . ' ]';
+            $label = '📱 ' . $account['phone'];
             $rows[] = [InlineKeyboard::button($label, 'extract:acct:' . $index)];
         }
         $rows[] = [InlineKeyboard::button($this->translator->get('btn_cancel', $lang), 'flow:cancel')];
@@ -175,8 +178,13 @@ final class UserFlowHandler
         }
     }
 
-    public function startAddMembers(int $chatId, int $userId, string $lang, ?int $editMessageId = null): void
-    {
+    public function startAddMembers(
+        int $chatId,
+        int $userId,
+        string $lang,
+        ?int $editMessageId = null,
+        bool $useLastExtracted = false
+    ): void {
         if (!$this->ensureMtprotoReady($chatId, $lang, $editMessageId)) {
             return;
         }
@@ -187,12 +195,30 @@ final class UserFlowHandler
             return;
         }
 
+        if ($useLastExtracted && count($saved) === 1) {
+            $this->state->setUserState($userId, 'add_members', 'target', [
+                'phone' => (string) $saved[0]['phone'],
+                'use_last_extracted' => true,
+            ]);
+            $text = $this->translator->get('add_members_prompt_target', $lang);
+            $markup = InlineKeyboard::make([
+                [InlineKeyboard::button($this->translator->get('btn_cancel', $lang), 'flow:cancel')],
+            ]);
+            if ($editMessageId !== null) {
+                $this->api->editMessageText($chatId, $editMessageId, $text, $markup);
+            } else {
+                $this->api->sendMessage($chatId, $text, $markup);
+            }
+            return;
+        }
+
+        $prefix = $useLastExtracted ? 'add_members:acct_ext:' : 'add_members:acct:';
         $rows = [];
         foreach ($saved as $index => $account) {
             $display = $account['label'] !== '' && $account['label'] !== $account['phone']
                 ? $account['phone'] . ' (' . $account['label'] . ')'
                 : $account['phone'];
-            $rows[] = [InlineKeyboard::button('[ ' . $display . ' ]', 'add_members:acct:' . $index)];
+            $rows[] = [InlineKeyboard::button('📱 ' . $display, $prefix . $index)];
         }
         $rows[] = [InlineKeyboard::button($this->translator->get('btn_cancel', $lang), 'flow:cancel')];
 
@@ -233,6 +259,12 @@ final class UserFlowHandler
 
         if ($data === 'menu:add_members') {
             $this->startAddMembers($chatId, $userId, $lang, $messageId);
+            return;
+        }
+
+        if ($data === 'menu:add_extracted') {
+            $addable = $this->state->getExtractedListMembers($userId, true);
+            $this->startAddMembers($chatId, $userId, $lang, $messageId, $addable !== []);
             return;
         }
 
@@ -277,15 +309,17 @@ final class UserFlowHandler
             return;
         }
 
-        if (str_starts_with($data, 'add_members:acct:')) {
-            $idx = (int) substr($data, 17);
+        if (str_starts_with($data, 'add_members:acct_ext:') || str_starts_with($data, 'add_members:acct:')) {
+            $useLastExtracted = str_starts_with($data, 'add_members:acct_ext:');
+            $idx = (int) substr($data, $useLastExtracted ? 21 : 17);
             $saved = $this->accounts->listAccounts($userId);
             if (!isset($saved[$idx])) {
-                $this->startAddMembers($chatId, $userId, $lang, $messageId);
+                $this->startAddMembers($chatId, $userId, $lang, $messageId, $useLastExtracted);
                 return;
             }
             $this->state->setUserState($userId, 'add_members', 'target', [
                 'phone' => (string) $saved[$idx]['phone'],
+                'use_last_extracted' => $useLastExtracted,
             ]);
             $this->api->editMessageText(
                 $chatId,
@@ -298,12 +332,16 @@ final class UserFlowHandler
 
         if ($data === 'add_members:back_to_target') {
             $userState = $this->state->getUserState($userId);
-            $phone = (string) ($userState['data']['phone'] ?? '');
+            $stateData = is_array($userState['data'] ?? null) ? $userState['data'] : [];
+            $phone = (string) ($stateData['phone'] ?? '');
             if ($phone === '') {
                 $this->startAddMembers($chatId, $userId, $lang, $messageId);
                 return;
             }
-            $this->state->setUserState($userId, 'add_members', 'target', ['phone' => $phone]);
+            $this->state->setUserState($userId, 'add_members', 'target', [
+                'phone' => $phone,
+                'use_last_extracted' => !empty($stateData['use_last_extracted']),
+            ]);
             $this->api->editMessageText(
                 $chatId,
                 $messageId,
@@ -354,6 +392,7 @@ final class UserFlowHandler
             $phone = (string) ($stateData['phone'] ?? '');
             $target = (string) ($stateData['target'] ?? '');
             $delay = (int) ($stateData['delay'] ?? 5);
+            $useLastExtracted = !empty($stateData['use_last_extracted']);
 
             if ($phone === '' || $target === '') {
                 $this->startAddMembers($chatId, $userId, $lang, $messageId);
@@ -378,20 +417,76 @@ final class UserFlowHandler
                 return;
             }
 
+            // If triggered directly from "Add Extracted", run immediately with stored user_id + access_hash targets
+            if ($useLastExtracted) {
+                $members = $this->state->getExtractedListMembers($userId, true);
+                if ($members !== []) {
+                    $sessionPath = $this->accounts->sessionPath($userId, $phone);
+                    $this->state->clearUserState($userId);
+                    $this->jobs->dispatch([
+                        'type' => 'add_members',
+                        'chat_id' => $chatId,
+                        'user_id' => $userId,
+                        'lang' => $lang,
+                        'session_path' => $sessionPath,
+                        'target' => $target,
+                        'delay' => $delay,
+                        'members' => $members,
+                        'progress_message_id' => $messageId,
+                    ]);
+                    return;
+                }
+            }
+
             $this->state->setUserState($userId, 'add_members', 'source', [
                 'phone' => $phone,
                 'target' => $target,
                 'delay' => $delay,
             ]);
 
-            $this->api->editMessageText(
-                $chatId,
-                $messageId,
-                $this->translator->get('add_members_prompt_source', $lang, ['target' => $target]),
-                InlineKeyboard::make([
-                    [InlineKeyboard::button($this->translator->get('btn_cancel', $lang), 'flow:cancel')],
-                ])
-            );
+            $this->showAddMembersSourcePrompt($chatId, $userId, $lang, $target, $messageId);
+            return;
+        }
+
+        if ($data === 'add_members:use_last_extracted') {
+            $userState = $this->state->getUserState($userId);
+            $stateData = is_array($userState['data'] ?? null) ? $userState['data'] : [];
+            $phone = (string) ($stateData['phone'] ?? '');
+            $target = (string) ($stateData['target'] ?? '');
+            $delay = (int) ($stateData['delay'] ?? 5);
+
+            if ($phone === '' || $target === '') {
+                $this->startAddMembers($chatId, $userId, $lang, $messageId);
+                return;
+            }
+
+            $members = $this->state->getExtractedListMembers($userId, true);
+            if ($members === []) {
+                $this->api->editMessageText(
+                    $chatId,
+                    $messageId,
+                    $this->translator->get('add_members_no_extracted', $lang),
+                    InlineKeyboard::make([
+                        [InlineKeyboard::button($this->translator->get('btn_cancel', $lang), 'flow:cancel')],
+                    ])
+                );
+                return;
+            }
+
+            $sessionPath = $this->accounts->sessionPath($userId, $phone);
+            $this->state->clearUserState($userId);
+
+            $this->jobs->dispatch([
+                'type' => 'add_members',
+                'chat_id' => $chatId,
+                'user_id' => $userId,
+                'lang' => $lang,
+                'session_path' => $sessionPath,
+                'target' => $target,
+                'delay' => $delay,
+                'members' => $members,
+                'progress_message_id' => $messageId,
+            ]);
         }
     }
 
@@ -468,7 +563,9 @@ final class UserFlowHandler
                 );
             } catch (Throwable $e) {
                 $this->state->clearUserState($userId);
-                $this->api->sendMessage($chatId, $this->translator->get('add_account_error', $lang, ['error' => $e->getMessage()]));
+                $this->api->sendMessage($chatId, $this->translator->get('add_account_error', $lang, [
+                    'error' => ErrorSanitizer::forUser($e, 'add_account_phone'),
+                ]));
             }
             return;
         }
@@ -505,7 +602,9 @@ final class UserFlowHandler
                 );
                 $this->sendMainMenu($chatId, $userId, $lang);
             } catch (Throwable $e) {
-                $this->api->sendMessage($chatId, $this->translator->get('add_account_error', $lang, ['error' => $e->getMessage()]));
+                $this->api->sendMessage($chatId, $this->translator->get('add_account_error', $lang, [
+                    'error' => ErrorSanitizer::forUser($e, 'add_account_code'),
+                ]));
             }
             return;
         }
@@ -530,6 +629,7 @@ final class UserFlowHandler
                 );
                 $this->sendMainMenu($chatId, $userId, $lang);
             } catch (Throwable $e) {
+                error_log('[TelegramAdderBot:add_account_2fa] ' . $e->getMessage());
                 $this->api->sendMessage($chatId, $this->translator->get('add_account_invalid_2fa', $lang));
             }
         }
@@ -623,57 +723,110 @@ final class UserFlowHandler
             $phone = (string) ($data['phone'] ?? '');
             $target = (string) ($data['target'] ?? '');
             $delay = (int) ($data['delay'] ?? 5);
-            $sessionPath = $this->accounts->sessionPath($userId, $phone);
-
-            $memberRefs = [];
-
-            if (isset($message['document']['file_id'])) {
-                try {
-                    $csvContent = $this->api->downloadFile((string) $message['document']['file_id']);
-                    $memberRefs = $this->csvExport->parseIdsFromCsvContent($csvContent);
-                } catch (Throwable) {
-                    $memberRefs = [];
-                }
-            } elseif ($text !== '') {
-                try {
-                    $extracted = $this->mtproto->extractMembers(
-                        $sessionPath,
-                        $text,
-                        static function (): void {}
-                    );
-                    foreach ($extracted as $row) {
-                        $uid = $row['user_id'] ?? null;
-                        if ($uid !== null && $uid !== '') {
-                            $memberRefs[] = (int) $uid;
-                        }
-                    }
-                } catch (Throwable $e) {
-                    $this->api->sendMessage(
-                        $chatId,
-                        $this->translator->get('add_members_failed', $lang, ['error' => $e->getMessage()])
-                    );
-                    return;
-                }
-            }
-
-            if ($memberRefs === []) {
-                $this->api->sendMessage($chatId, $this->translator->get('add_members_invalid_csv', $lang));
+            if ($phone === '' || $target === '') {
+                $this->state->clearUserState($userId);
+                $this->startAddMembers($chatId, $userId, $lang);
                 return;
             }
 
-            $this->state->clearUserState($userId);
+            $sessionPath = $this->accounts->sessionPath($userId, $phone);
 
-            $this->jobs->dispatch([
-                'type' => 'add_members',
-                'chat_id' => $chatId,
-                'user_id' => $userId,
-                'lang' => $lang,
-                'session_path' => $sessionPath,
-                'target' => $target,
-                'delay' => $delay,
-                'members' => $memberRefs,
-            ]);
+            if (isset($message['document']['file_id'])) {
+                $fileSize = (int) ($message['document']['file_size'] ?? 0);
+                if ($fileSize > self::MAX_CSV_BYTES) {
+                    $this->api->sendMessage($chatId, $this->translator->get('add_members_invalid_csv', $lang));
+                    return;
+                }
+
+                try {
+                    $csvContent = $this->api->downloadFile((string) $message['document']['file_id']);
+                    $memberRefs = $this->csvExport->parseIdsFromCsvContent($csvContent, true);
+                } catch (Throwable $e) {
+                    error_log('[TelegramAdderBot:csv_upload] ' . $e->getMessage());
+                    $memberRefs = [];
+                }
+
+                if ($memberRefs === []) {
+                    $this->api->sendMessage($chatId, $this->translator->get('add_members_invalid_csv', $lang));
+                    return;
+                }
+
+                $this->state->clearUserState($userId);
+                $this->jobs->dispatch([
+                    'type' => 'add_members',
+                    'chat_id' => $chatId,
+                    'user_id' => $userId,
+                    'lang' => $lang,
+                    'session_path' => $sessionPath,
+                    'target' => $target,
+                    'delay' => $delay,
+                    'members' => $memberRefs,
+                ]);
+                return;
+            }
+
+            if ($text !== '') {
+                if (!$this->isValidTargetReference($text)) {
+                    $this->api->sendMessage($chatId, $this->translator->get('extract_invalid_target', $lang));
+                    return;
+                }
+                $this->state->clearUserState($userId);
+                $this->jobs->dispatch([
+                    'type' => 'add_members',
+                    'chat_id' => $chatId,
+                    'user_id' => $userId,
+                    'lang' => $lang,
+                    'session_path' => $sessionPath,
+                    'target' => $target,
+                    'delay' => $delay,
+                    'source_target' => $text,
+                ]);
+                return;
+            }
+
+            $this->api->sendMessage($chatId, $this->translator->get('add_members_invalid_csv', $lang));
         }
+    }
+
+    private function showAddMembersSourcePrompt(
+        int $chatId,
+        int $userId,
+        string $lang,
+        string $target,
+        ?int $editMessageId = null
+    ): void {
+        $rows = [];
+        $addable = $this->state->getExtractedListMembers($userId, true);
+        if ($addable !== []) {
+            $rows[] = [
+                InlineKeyboard::button(
+                    $this->translator->get('btn_use_last_extracted', $lang, ['count' => count($addable)]),
+                    'add_members:use_last_extracted'
+                ),
+            ];
+        }
+        $rows[] = [InlineKeyboard::button($this->translator->get('btn_cancel', $lang), 'flow:cancel')];
+
+        $text = $this->translator->get('add_members_prompt_source', $lang, ['target' => $target]);
+        $markup = InlineKeyboard::make($rows);
+
+        if ($editMessageId !== null) {
+            $this->api->editMessageText($chatId, $editMessageId, $text, $markup);
+        } else {
+            $this->api->sendMessage($chatId, $text, $markup);
+        }
+    }
+
+    private function isValidTargetReference(string $input): bool
+    {
+        $clean = trim($input);
+        if ($clean === '') {
+            return false;
+        }
+        return preg_match('/^-?\d+$/', $clean) === 1
+            || preg_match('/^@[A-Za-z0-9_]{3,}$/', $clean) === 1
+            || preg_match('/^[A-Za-z][A-Za-z0-9_]{2,}$/', $clean) === 1
+            || preg_match('#^(?:https?://)?(?:t|telegram)\.me/(?:\+[A-Za-z0-9_-]+|joinchat/[A-Za-z0-9_-]+|[A-Za-z0-9_]{3,})/?$#i', $clean) === 1;
     }
 
     private function showAddMembersAdminNotice(

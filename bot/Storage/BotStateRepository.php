@@ -358,6 +358,120 @@ final class BotStateRepository
         $stmt->execute([':id' => $safe]);
     }
 
+    /**
+     * Stores the user's latest extracted members (with access_hash) compressed & AES-256-GCM encrypted
+     * in MySQL so extraction connects directly to the Add Members workflow without keeping CSV files on disk.
+     *
+     * @param array<int, array<string, mixed>> $members
+     */
+    public function saveExtractedList(int $userId, string $sourceTarget, array $members): void
+    {
+        $compact = [];
+        foreach ($members as $member) {
+            if (!is_array($member)) {
+                continue;
+            }
+            $uid = $member['user_id'] ?? null;
+            if ($uid === null || $uid === '') {
+                continue;
+            }
+            $compact[] = [
+                'user_id' => (int) $uid,
+                'access_hash' => (string) ($member['access_hash'] ?? ''),
+                'username' => (string) ($member['username'] ?? ''),
+                'first_name' => (string) ($member['first_name'] ?? ''),
+                'status' => (string) ($member['status'] ?? ''),
+                'is_bot' => !empty($member['is_bot']),
+            ];
+        }
+
+        $json = json_encode($compact, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '[]';
+        $compressed = gzcompress($json, 6);
+        $payloadToEncrypt = $compressed !== false ? $compressed : $json;
+        $encrypted = $this->crypto->encrypt($payloadToEncrypt);
+        $now = gmdate('c');
+
+        $stmt = $this->db->pdo()->prepare(
+            'INSERT INTO extracted_lists (user_id, source_target, members_count, payload_json, updated_at)
+             VALUES (:user_id, :source_target, :members_count, :payload_json, :updated_at)
+             ON DUPLICATE KEY UPDATE source_target = VALUES(source_target),
+             members_count = VALUES(members_count),
+             payload_json = VALUES(payload_json),
+             updated_at = VALUES(updated_at)'
+        );
+        $stmt->execute([
+            ':user_id' => $userId,
+            ':source_target' => mb_substr($sourceTarget, 0, 250, 'UTF-8'),
+            ':members_count' => count($compact),
+            ':payload_json' => $encrypted,
+            ':updated_at' => $now,
+        ]);
+    }
+
+    /** @return array{source_target: string, count: int, updated_at: string}|null */
+    public function getExtractedListSummary(int $userId): ?array
+    {
+        $stmt = $this->db->pdo()->prepare(
+            'SELECT source_target, members_count, updated_at FROM extracted_lists WHERE user_id = :user_id'
+        );
+        $stmt->execute([':user_id' => $userId]);
+        $row = $stmt->fetch();
+        if ($row === false) {
+            return null;
+        }
+        $count = (int) $row['members_count'];
+        if ($count <= 0) {
+            return null;
+        }
+        return [
+            'source_target' => (string) $row['source_target'],
+            'count' => $count,
+            'updated_at' => (string) $row['updated_at'],
+        ];
+    }
+
+    /**
+     * @return array<int, array{user_id: int, access_hash: string, username: string, first_name: string, status: string, is_bot: bool}>
+     */
+    public function getExtractedListMembers(int $userId, bool $excludeBots = true): array
+    {
+        $stmt = $this->db->pdo()->prepare('SELECT payload_json FROM extracted_lists WHERE user_id = :user_id');
+        $stmt->execute([':user_id' => $userId]);
+        $raw = $stmt->fetchColumn();
+        if (!is_string($raw) || $raw === '') {
+            return [];
+        }
+
+        $decrypted = str_starts_with($raw, 'v1:') ? $this->crypto->decrypt($raw) : $raw;
+        $uncompressed = @gzuncompress($decrypted);
+        $json = is_string($uncompressed) ? $uncompressed : $decrypted;
+        $decoded = json_decode($json, true);
+        if (!is_array($decoded)) {
+            return [];
+        }
+
+        $result = [];
+        foreach ($decoded as $item) {
+            if (!is_array($item) || !isset($item['user_id'])) {
+                continue;
+            }
+            $isBot = !empty($item['is_bot']);
+            if ($excludeBots && $isBot) {
+                continue;
+            }
+            $result[] = [
+                'user_id' => (int) $item['user_id'],
+                'access_hash' => (string) ($item['access_hash'] ?? ''),
+                'username' => (string) ($item['username'] ?? ''),
+                'first_name' => (string) ($item['first_name'] ?? ''),
+                'status' => (string) ($item['status'] ?? ''),
+                'is_bot' => $isBot,
+            ];
+        }
+
+        return $result;
+    }
+
     private function getSetting(string $key): ?string
     {
         $stmt = $this->db->pdo()->prepare('SELECT value_text FROM settings WHERE key_name = :key');

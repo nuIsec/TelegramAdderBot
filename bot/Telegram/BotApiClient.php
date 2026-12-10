@@ -28,7 +28,7 @@ final class BotApiClient
      * @param array<string, mixed> $params
      * @return array<string, mixed>
      */
-    public function call(string $method, array $params = [], int $timeout = 30): array
+    public function call(string $method, array $params = [], int $timeout = 30, int $attempt = 0): array
     {
         $ch = curl_init($this->baseUrl . $method);
         if ($ch === false) {
@@ -61,6 +61,11 @@ final class BotApiClient
         if (empty($decoded['ok'])) {
             $desc = (string) ($decoded['description'] ?? 'Unknown error');
             $code = (int) ($decoded['error_code'] ?? 0);
+            $retryAfter = (int) ($decoded['parameters']['retry_after'] ?? 0);
+            if ($code === 429 && $retryAfter > 0 && $retryAfter <= 5 && $attempt < 1) {
+                sleep($retryAfter);
+                return $this->call($method, $params, $timeout, $attempt + 1);
+            }
             throw new RuntimeException("Telegram API error [{$code}] on {$method}: {$desc}");
         }
 
@@ -135,6 +140,10 @@ final class BotApiClient
         string $uploadName = 'ids.csv',
         string $caption = ''
     ): array {
+        if (!is_file($filePath)) {
+            throw new RuntimeException('Document file does not exist for upload.');
+        }
+
         $ch = curl_init($this->baseUrl . 'sendDocument');
         if ($ch === false) {
             throw new RuntimeException('Failed to initialize cURL for sendDocument.');
@@ -219,11 +228,12 @@ final class BotApiClient
             CURLOPT_TIMEOUT => 30,
         ]);
         $data = curl_exec($ch);
+        $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $err = curl_error($ch);
         curl_close($ch);
 
-        if (!is_string($data)) {
-            throw new RuntimeException("Failed to download file: {$err}");
+        if (!is_string($data) || $httpCode >= 400) {
+            throw new RuntimeException("Failed to download file (HTTP {$httpCode}): {$err}");
         }
         return $data;
     }
