@@ -8,5 +8,3 @@ coverage/
 !.env.example
 vendor/
 storage/
-database/*.sqlite*
-database/*.db*

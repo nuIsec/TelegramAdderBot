@@ -9,9 +9,9 @@ use App\Database\Connection;
 use App\Database\Crypto;
 
 /**
- * SQL-backed repository (SQLite / MySQL / PostgreSQL via PDO prepared statements)
- * storing bot settings, Force Subscribe channels, users, encrypted conversation
- * sections/states, and background worker jobs.
+ * MySQL PDO-backed repository using prepared statements to store bot settings,
+ * Force Subscribe channels, users, encrypted conversation sections/states,
+ * and background worker jobs.
  */
 final class BotStateRepository
 {
@@ -281,18 +281,12 @@ final class BotStateRepository
         $encryptedData = $this->crypto->encrypt($json);
         $now = time();
 
-        $sql = match ($this->db->driver()) {
-            'mysql' => 'INSERT INTO user_states (user_id, flow, step, data_json, updated_at)
-                        VALUES (:user_id, :flow, :step, :data_json, :updated_at)
-                        ON DUPLICATE KEY UPDATE flow = VALUES(flow), step = VALUES(step),
-                        data_json = VALUES(data_json), updated_at = VALUES(updated_at)',
-            default => 'INSERT INTO user_states (user_id, flow, step, data_json, updated_at)
-                        VALUES (:user_id, :flow, :step, :data_json, :updated_at)
-                        ON CONFLICT(user_id) DO UPDATE SET flow = excluded.flow, step = excluded.step,
-                        data_json = excluded.data_json, updated_at = excluded.updated_at',
-        };
-
-        $stmt = $pdo->prepare($sql);
+        $stmt = $pdo->prepare(
+            'INSERT INTO user_states (user_id, flow, step, data_json, updated_at)
+             VALUES (:user_id, :flow, :step, :data_json, :updated_at)
+             ON DUPLICATE KEY UPDATE flow = VALUES(flow), step = VALUES(step),
+             data_json = VALUES(data_json), updated_at = VALUES(updated_at)'
+        );
         $stmt->execute([
             ':user_id' => $userId,
             ':flow' => $flow,
@@ -374,16 +368,11 @@ final class BotStateRepository
 
     private function setSetting(string $key, string $value): void
     {
-        $sql = match ($this->db->driver()) {
-            'mysql' => 'INSERT INTO settings (key_name, value_text, updated_at)
-                        VALUES (:key_name, :value_text, :updated_at)
-                        ON DUPLICATE KEY UPDATE value_text = VALUES(value_text), updated_at = VALUES(updated_at)',
-            default => 'INSERT INTO settings (key_name, value_text, updated_at)
-                        VALUES (:key_name, :value_text, :updated_at)
-                        ON CONFLICT(key_name) DO UPDATE SET value_text = excluded.value_text, updated_at = excluded.updated_at',
-        };
-
-        $stmt = $this->db->pdo()->prepare($sql);
+        $stmt = $this->db->pdo()->prepare(
+            'INSERT INTO settings (key_name, value_text, updated_at)
+             VALUES (:key_name, :value_text, :updated_at)
+             ON DUPLICATE KEY UPDATE value_text = VALUES(value_text), updated_at = VALUES(updated_at)'
+        );
         $stmt->execute([
             ':key_name' => $key,
             ':value_text' => $value,

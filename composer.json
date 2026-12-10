@@ -1,6 +1,6 @@
 {
   "name": "telegram-members-adder/php-bot",
-  "description": "Modular PHP 8.6 Telegram Bot for user-session login, group/channel ID extraction, and member addition via Bot API, MTProto, and encrypted PDO SQL storage.",
+  "description": "Modular PHP 8.6 Telegram Bot for user-session login, group/channel ID extraction, and member addition via Bot API, MTProto, and encrypted MySQL PDO storage.",
   "type": "project",
   "require": {
     "php": "^8.2 || ^8.6",
@@ -9,6 +9,7 @@
     "ext-mbstring": "*",
     "ext-openssl": "*",
     "ext-pdo": "*",
+    "ext-pdo_mysql": "*",
     "ext-zlib": "*",
     "danog/madelineproto": "^8.0"
   },

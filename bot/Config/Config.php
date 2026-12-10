@@ -8,7 +8,7 @@ use RuntimeException;
 
 /**
  * Application configuration loaded strictly from .env / environment variables.
- * Supports PHP 8.6+ and PDO databases (SQLite, MySQL, PostgreSQL) plus MTProto credentials.
+ * Configured for PHP 8.6 and MySQL (PDO) + MTProto credentials.
  */
 final class Config
 {
@@ -27,13 +27,12 @@ final class Config
         public readonly string $storagePath,
         public readonly string $webhookSecret,
         public readonly string $phpBinary,
-        public readonly string $dbDriver,
-        public readonly string $dbPath,
         public readonly string $dbHost,
         public readonly int $dbPort,
         public readonly string $dbDatabase,
         public readonly string $dbUsername,
         public readonly string $dbPassword,
+        public readonly string $dbCharset,
         public readonly string $dbEncryptionKey,
     ) {
         $this->ensureDirectory($this->sessionsPath);
@@ -81,18 +80,18 @@ final class Config
         $webhookSecret = self::env('WEBHOOK_SECRET');
         $phpBinary = self::env('PHP_BINARY', 'php');
 
-        $dbDriver = strtolower(self::env('DB_DRIVER', 'sqlite'));
-        if (!in_array($dbDriver, ['sqlite', 'mysql', 'pgsql'], true)) {
-            $dbDriver = 'sqlite';
-        }
-        $dbPath = self::resolvePath($baseDir, self::env('DB_PATH', 'database/bot.sqlite'));
         $dbHost = self::env('DB_HOST', '127.0.0.1');
-        $dbPortRaw = self::env('DB_PORT');
-        $dbPort = ctype_digit($dbPortRaw) ? (int) $dbPortRaw : ($dbDriver === 'pgsql' ? 5432 : 3306);
-        $dbDatabase = self::env('DB_DATABASE', 'telegram_bot');
-        $dbUsername = self::env('DB_USERNAME', '');
-        $dbPassword = self::env('DB_PASSWORD', '');
-        $dbEncryptionKey = self::env('DB_ENCRYPTION_KEY', '');
+        $dbPortRaw = self::env('DB_PORT', '3306');
+        $dbPort = ctype_digit($dbPortRaw) ? (int) $dbPortRaw : 3306;
+        $dbDatabase = self::env('DB_DATABASE');
+        $dbUsername = self::env('DB_USERNAME');
+        $dbPassword = self::env('DB_PASSWORD');
+        $dbCharset = self::env('DB_CHARSET', 'utf8mb4');
+        $dbEncryptionKey = self::env('DB_ENCRYPTION_KEY');
+
+        if ($dbDatabase === '' || $dbUsername === '') {
+            throw new RuntimeException('MySQL configuration missing: set DB_DATABASE and DB_USERNAME in .env.');
+        }
 
         return new self(
             baseDir: rtrim($baseDir, DIRECTORY_SEPARATOR),
@@ -106,13 +105,12 @@ final class Config
             storagePath: $storagePath,
             webhookSecret: $webhookSecret,
             phpBinary: $phpBinary !== '' ? $phpBinary : 'php',
-            dbDriver: $dbDriver,
-            dbPath: $dbPath,
-            dbHost: $dbHost,
-            dbPort: $dbPort,
+            dbHost: $dbHost !== '' ? $dbHost : '127.0.0.1',
+            dbPort: $dbPort > 0 ? $dbPort : 3306,
             dbDatabase: $dbDatabase,
             dbUsername: $dbUsername,
             dbPassword: $dbPassword,
+            dbCharset: $dbCharset !== '' ? $dbCharset : 'utf8mb4',
             dbEncryptionKey: $dbEncryptionKey,
         );
     }

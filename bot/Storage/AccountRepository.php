@@ -96,18 +96,12 @@ final class AccountRepository
         $displayLabel = $label !== '' ? $label : $phone;
         $now = gmdate('c');
 
-        $sql = match ($this->db->driver()) {
-            'mysql' => 'INSERT INTO accounts (user_id, phone, label, username, authorized_at)
-                        VALUES (:user_id, :phone, :label, :username, :authorized_at)
-                        ON DUPLICATE KEY UPDATE label = VALUES(label), username = VALUES(username),
-                        authorized_at = VALUES(authorized_at)',
-            default => 'INSERT INTO accounts (user_id, phone, label, username, authorized_at)
-                        VALUES (:user_id, :phone, :label, :username, :authorized_at)
-                        ON CONFLICT(user_id, phone) DO UPDATE SET label = excluded.label,
-                        username = excluded.username, authorized_at = excluded.authorized_at',
-        };
-
-        $stmt = $this->db->pdo()->prepare($sql);
+        $stmt = $this->db->pdo()->prepare(
+            'INSERT INTO accounts (user_id, phone, label, username, authorized_at)
+             VALUES (:user_id, :phone, :label, :username, :authorized_at)
+             ON DUPLICATE KEY UPDATE label = VALUES(label), username = VALUES(username),
+             authorized_at = VALUES(authorized_at)'
+        );
         $stmt->execute([
             ':user_id' => $userId,
             ':phone' => $phone,
@@ -148,18 +142,12 @@ final class AccountRepository
         $sessionKey = $this->sessionKey($meta['user_id'], $meta['phone']);
         $now = gmdate('c');
 
-        $sql = match ($this->db->driver()) {
-            'mysql' => 'INSERT INTO mtproto_sessions (session_key, user_id, phone, encrypted_payload, updated_at)
-                        VALUES (:session_key, :user_id, :phone, :encrypted_payload, :updated_at)
-                        ON DUPLICATE KEY UPDATE encrypted_payload = VALUES(encrypted_payload),
-                        updated_at = VALUES(updated_at)',
-            default => 'INSERT INTO mtproto_sessions (session_key, user_id, phone, encrypted_payload, updated_at)
-                        VALUES (:session_key, :user_id, :phone, :encrypted_payload, :updated_at)
-                        ON CONFLICT(session_key) DO UPDATE SET encrypted_payload = excluded.encrypted_payload,
-                        updated_at = excluded.updated_at',
-        };
-
-        $stmt = $this->db->pdo()->prepare($sql);
+        $stmt = $this->db->pdo()->prepare(
+            'INSERT INTO mtproto_sessions (session_key, user_id, phone, encrypted_payload, updated_at)
+             VALUES (:session_key, :user_id, :phone, :encrypted_payload, :updated_at)
+             ON DUPLICATE KEY UPDATE encrypted_payload = VALUES(encrypted_payload),
+             updated_at = VALUES(updated_at)'
+        );
         $stmt->execute([
             ':session_key' => $sessionKey,
             ':user_id' => $meta['user_id'],

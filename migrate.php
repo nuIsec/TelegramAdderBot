@@ -36,7 +36,7 @@ $connection = new App\Database\Connection($config);
 $migrator = new App\Database\Migrator($connection, $baseDir);
 $applied = $migrator->migrate();
 
-fwrite(STDOUT, "Database driver: {$config->dbDriver}\n");
+fwrite(STDOUT, "MySQL target: {$config->dbHost}:{$config->dbPort}/{$config->dbDatabase}\n");
 fwrite(STDOUT, "Core schema verified.\n");
 if ($applied === []) {
     fwrite(STDOUT, "No pending custom migrations in database/migrations/.\n");
