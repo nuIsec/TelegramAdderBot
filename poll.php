@@ -18,12 +18,23 @@ if (PHP_SAPI !== 'cli') {
 $container = require __DIR__ . '/bot/bootstrap.php';
 $api = $container['api'];
 $app = $container['app'];
+$monitor = $container['monitor'];
 
-fwrite(STDOUT, "Telegram Bot long-polling started...\n");
+fwrite(STDOUT, "Telegram Bot long-polling & 30s session monitor started...\n");
 
 $offset = 0;
+$lastMonitorAt = 0;
 while (true) {
     try {
+        if ((time() - $lastMonitorAt) >= 30) {
+            $lastMonitorAt = time();
+            try {
+                $monitor->tickDueChecks(30);
+            } catch (Throwable $monitorErr) {
+                error_log('[TelegramAdderBot PollMonitor] ' . get_class($monitorErr) . ': ' . $monitorErr->getMessage());
+            }
+        }
+
         $updates = $api->getUpdates($offset, 25);
         foreach ($updates as $update) {
             $updateId = (int) ($update['update_id'] ?? 0);

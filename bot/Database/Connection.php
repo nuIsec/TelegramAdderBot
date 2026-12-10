@@ -28,7 +28,7 @@ final class Connection
         if ($this->pdo !== null && ($now - $this->lastUsedAt) >= 30) {
             try {
                 $this->pdo->query('SELECT 1');
-            } catch (Throwable) {
+            } catch (Throwable $e) {
                 $this->pdo = null;
             }
         }

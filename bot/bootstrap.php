@@ -15,6 +15,7 @@ use App\Mtproto\MadelineProtoBridge;
 use App\Services\BackgroundJobService;
 use App\Services\CsvExportService;
 use App\Services\ForceSubscribeService;
+use App\Services\SessionMonitorService;
 use App\Storage\AccountRepository;
 use App\Storage\BotStateRepository;
 use App\Telegram\BotApiClient;
@@ -55,6 +56,7 @@ EnvLoader::load($baseDir . DIRECTORY_SEPARATOR . '.env');
  *   mtproto: MadelineProtoBridge,
  *   forceSub: ForceSubscribeService,
  *   csvExport: CsvExportService,
+ *   monitor: SessionMonitorService,
  *   jobs: BackgroundJobService,
  *   app: BotApplication
  * }
@@ -76,7 +78,8 @@ function createBotContainer(string $baseDir): array
     $mtproto = new MadelineProtoBridge($config, $accounts);
     $forceSub = new ForceSubscribeService($api, $state);
     $csvExport = new CsvExportService($config, $api);
-    $jobs = new BackgroundJobService($config, $state, $api, $translator, $mtproto, $csvExport);
+    $monitor = new SessionMonitorService($config, $accounts, $state, $api, $translator, $mtproto);
+    $jobs = new BackgroundJobService($config, $state, $api, $translator, $mtproto, $csvExport, $accounts, $monitor);
     $userFlow = new UserFlowHandler(
         $config,
         $api,
@@ -87,6 +90,7 @@ function createBotContainer(string $baseDir): array
         $forceSub,
         $csvExport,
         $jobs,
+        $monitor,
     );
     $adminFlow = new AdminFlowHandler(
         $config,
@@ -117,6 +121,7 @@ function createBotContainer(string $baseDir): array
         'mtproto' => $mtproto,
         'forceSub' => $forceSub,
         'csvExport' => $csvExport,
+        'monitor' => $monitor,
         'jobs' => $jobs,
         'app' => $app,
     ];

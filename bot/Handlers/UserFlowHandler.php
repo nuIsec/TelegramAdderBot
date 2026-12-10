@@ -11,6 +11,7 @@ use App\Services\BackgroundJobService;
 use App\Services\CsvExportService;
 use App\Services\ErrorSanitizer;
 use App\Services\ForceSubscribeService;
+use App\Services\SessionMonitorService;
 use App\Storage\AccountRepository;
 use App\Storage\BotStateRepository;
 use App\Telegram\BotApiClient;
@@ -20,6 +21,7 @@ use Throwable;
 /**
  * Handles all user-facing bot menus, commands, callbacks, and multi-step flows:
  * - Add Account (phone -> OTP -> optional 2FA)
+ * - Scan Accounts & Verify session status (+ 30s auto-verify monitor)
  * - Extract IDs (target group/channel -> live 0%-100% bar -> ids.csv with access_hash -> immediate unlink + DB save)
  * - Add Members (select account -> target group/channel -> admin notice + Back/Next -> delay -> Confirm -> last extracted / ids.csv / source)
  * - Information & Language switching
@@ -38,6 +40,7 @@ final class UserFlowHandler
         private readonly ForceSubscribeService $forceSub,
         private readonly CsvExportService $csvExport,
         private readonly BackgroundJobService $jobs,
+        private readonly SessionMonitorService $monitor,
     ) {
     }
 
@@ -46,6 +49,7 @@ final class UserFlowHandler
         $rows = [
             [
                 InlineKeyboard::button($this->translator->get('btn_add_account', $lang), 'menu:add_account'),
+                InlineKeyboard::button($this->translator->get('btn_accounts', $lang), 'menu:accounts'),
             ],
             [
                 InlineKeyboard::button($this->translator->get('btn_extract_ids', $lang), 'menu:extract'),
@@ -64,6 +68,77 @@ final class UserFlowHandler
         }
 
         $text = $this->translator->get('welcome', $lang);
+        $markup = InlineKeyboard::make($rows);
+
+        if ($editMessageId !== null) {
+            $this->api->editMessageText($chatId, $editMessageId, $text, $markup);
+        } else {
+            $this->api->sendMessage($chatId, $text, $markup);
+        }
+    }
+
+    public function showAccountsMonitorMenu(
+        int $chatId,
+        int $userId,
+        string $lang,
+        ?int $editMessageId = null,
+        ?string $banner = null
+    ): void {
+        $saved = $this->accounts->listAccounts($userId);
+        if ($saved === []) {
+            $this->sendNoAccountsMessage($chatId, $lang, $editMessageId);
+            return;
+        }
+
+        $monitorEnabled = $this->accounts->isUserMonitorEnabled($userId);
+        $monitorLabel = $monitorEnabled
+            ? $this->translator->get('admin_status_on', $lang)
+            : $this->translator->get('admin_status_off', $lang);
+
+        $lines = [];
+        $rows = [];
+        foreach ($saved as $index => $account) {
+            $phone = (string) $account['phone'];
+            $label = (string) ($account['label'] ?? $phone);
+            $status = (string) ($account['status'] ?? 'active');
+            $lastCheckedAt = (int) ($account['last_checked_at'] ?? 0);
+
+            $statusBadge = $status === 'logged_out'
+                ? $this->translator->get('accounts_status_logged_out', $lang)
+                : $this->translator->get('accounts_status_active', $lang);
+            $checkedText = $lastCheckedAt > 0
+                ? gmdate('H:i:s', $lastCheckedAt) . ' UTC'
+                : $this->translator->get('accounts_last_checked_never', $lang);
+
+            $displayName = ($label !== '' && $label !== $phone) ? "{$phone} ({$label})" : $phone;
+            $lines[] = ($index + 1) . ". {$statusBadge} — {$displayName} (⏱️ {$checkedText})";
+
+            $rows[] = [
+                InlineKeyboard::button(
+                    $this->translator->get('btn_verify', $lang, ['phone' => $phone]),
+                    'acct:verify:' . $index
+                ),
+            ];
+        }
+
+        $monitorBtnKey = $monitorEnabled ? 'btn_monitor_on' : 'btn_monitor_off';
+        $rows[] = [
+            InlineKeyboard::button($this->translator->get('btn_scan_all', $lang), 'acct:scan_all'),
+            InlineKeyboard::button($this->translator->get($monitorBtnKey, $lang), 'acct:monitor_toggle'),
+        ];
+        $rows[] = [
+            InlineKeyboard::button($this->translator->get('btn_add_account', $lang), 'menu:add_account'),
+            InlineKeyboard::button($this->translator->get('btn_main_menu', $lang), 'menu:home'),
+        ];
+
+        $text = $this->translator->get('accounts_menu_title', $lang, [
+            'monitor' => $monitorLabel,
+            'list' => implode("\n", $lines),
+        ]);
+        if ($banner !== null && $banner !== '') {
+            $text = $banner . "\n\n" . $text;
+        }
+
         $markup = InlineKeyboard::make($rows);
 
         if ($editMessageId !== null) {
@@ -249,6 +324,69 @@ final class UserFlowHandler
 
         if ($data === 'menu:add_account') {
             $this->startAddAccount($chatId, $userId, $lang, $messageId);
+            return;
+        }
+
+        if ($data === 'menu:accounts') {
+            $this->showAccountsMonitorMenu($chatId, $userId, $lang, $messageId);
+            return;
+        }
+
+        if (str_starts_with($data, 'acct:verify:')) {
+            $idx = (int) substr($data, 12);
+            $saved = $this->accounts->listAccounts($userId);
+            if (!isset($saved[$idx])) {
+                $this->showAccountsMonitorMenu($chatId, $userId, $lang, $messageId);
+                return;
+            }
+            $phone = (string) $saved[$idx]['phone'];
+            $result = $this->monitor->verifyAccount($userId, $phone, $lang, true);
+            $banner = match ($result['status']) {
+                'active' => $this->translator->get('accounts_verify_ok', $lang, [
+                    'phone' => $phone,
+                    'label' => (string) ($result['label'] ?? $phone),
+                ]),
+                'logged_out' => $this->translator->get('accounts_verify_logged_out', $lang, [
+                    'phone' => $phone,
+                ]),
+                default => $this->translator->get('accounts_verify_error', $lang, [
+                    'phone' => $phone,
+                    'error' => (string) ($result['error'] ?? 'Unknown error'),
+                ]),
+            };
+            $this->showAccountsMonitorMenu($chatId, $userId, $lang, $messageId, $banner);
+            return;
+        }
+
+        if ($data === 'acct:scan_all') {
+            $results = $this->monitor->scanUserAccounts($userId, $lang, true);
+            $active = 0;
+            $loggedOut = 0;
+            $errors = 0;
+            foreach ($results as $res) {
+                if ($res['status'] === 'active') {
+                    $active++;
+                } elseif ($res['status'] === 'logged_out') {
+                    $loggedOut++;
+                } else {
+                    $errors++;
+                }
+            }
+            $banner = $this->translator->get('accounts_scan_summary', $lang, [
+                'active' => $active,
+                'logged_out' => $loggedOut,
+                'errors' => $errors,
+            ]);
+            $this->showAccountsMonitorMenu($chatId, $userId, $lang, $messageId, $banner);
+            return;
+        }
+
+        if ($data === 'acct:monitor_toggle') {
+            $enabled = $this->accounts->toggleUserMonitor($userId);
+            if ($enabled) {
+                $this->jobs->ensureSessionMonitorRunning($userId, $chatId, $lang);
+            }
+            $this->showAccountsMonitorMenu($chatId, $userId, $lang, $messageId);
             return;
         }
 
@@ -529,7 +667,8 @@ final class UserFlowHandler
             }
 
             $phone = AccountRepository::sanitizePhone($text);
-            if ($this->accounts->hasAccount($userId, $phone)) {
+            $existing = $this->accounts->getAccount($userId, $phone);
+            if ($existing !== null && ($existing['status'] ?? 'active') !== 'logged_out') {
                 $this->state->clearUserState($userId);
                 $this->api->sendMessage($chatId, $this->translator->get('add_account_already_exists', $lang));
                 $this->sendMainMenu($chatId, $userId, $lang);
@@ -546,6 +685,7 @@ final class UserFlowHandler
                     $label = (string) ($res['label'] ?? $phone);
                     $username = isset($res['username']) ? (string) $res['username'] : null;
                     $this->accounts->addOrUpdateAccount($userId, $phone, $label, $username);
+                    $this->jobs->ensureSessionMonitorRunning($userId, $chatId, $lang);
                     $this->state->clearUserState($userId);
                     $this->api->sendMessage(
                         $chatId,
@@ -595,6 +735,7 @@ final class UserFlowHandler
                 $label = (string) ($res['label'] ?? $phone);
                 $username = isset($res['username']) ? (string) $res['username'] : null;
                 $this->accounts->addOrUpdateAccount($userId, $phone, $label, $username);
+                $this->jobs->ensureSessionMonitorRunning($userId, $chatId, $lang);
                 $this->state->clearUserState($userId);
                 $this->api->sendMessage(
                     $chatId,
@@ -622,6 +763,7 @@ final class UserFlowHandler
                 $label = (string) ($res['label'] ?? $phone);
                 $username = isset($res['username']) ? (string) $res['username'] : null;
                 $this->accounts->addOrUpdateAccount($userId, $phone, $label, $username);
+                $this->jobs->ensureSessionMonitorRunning($userId, $chatId, $lang);
                 $this->state->clearUserState($userId);
                 $this->api->sendMessage(
                     $chatId,

@@ -7,6 +7,11 @@ return [
         // Main Menu & Navigation Buttons
         'welcome' => "👋 Welcome to Telegram Adder Bot!\nChoose an action from the menu below:",
         'btn_add_account' => '➕ Add Account',
+        'btn_accounts' => '📱 Scan Accounts',
+        'btn_verify' => '🔍 Verify :phone',
+        'btn_scan_all' => '🔎 Scan All Accounts',
+        'btn_monitor_on' => '⏱️ 30s Auto-Verify: ON',
+        'btn_monitor_off' => '⏱️ 30s Auto-Verify: OFF',
         'btn_extract_ids' => '🆔 Extract IDs',
         'btn_add_members' => '👥 Add Members',
         'btn_add_extracted' => '👥 Add Extracted (:count)',
@@ -49,6 +54,17 @@ return [
         'add_account_error' => '❌ Account login failed: :error',
         'no_saved_accounts' => '⚠️ No saved Telegram accounts found. Add an account first.',
 
+        // Accounts Scan & 30s Session Verification
+        'accounts_menu_title' => "📱 Registered Accounts & Session Scan\n⏱️ 30s Auto-Verify: :monitor\n\n:list\n\nTap 🔍 Verify to check an account session now:",
+        'accounts_status_active' => '✅ Active',
+        'accounts_status_logged_out' => '🔴 Logged Out',
+        'accounts_last_checked_never' => 'Never',
+        'accounts_verify_ok' => '✅ Session active for :phone (:label).',
+        'accounts_verify_logged_out' => '🔴 Session for :phone has been logged out! Please re-add it via ➕ Add Account.',
+        'accounts_verify_error' => '⚠️ Verification check failed for :phone: :error',
+        'accounts_scan_summary' => "🔎 Account Scan Complete:\n✅ Active: :active\n🔴 Logged Out: :logged_out\n⚠️ Errors: :errors",
+        'session_logged_out_alert' => "🚨 Session Alert!\n\n📱 Account :phone has been logged out of its Telegram session.\nTap ➕ Add Account to sign in again.",
+
         // Extracting IDs
         'extract_select_account' => '📱 Select the saved account to use for extraction:',
         'extract_prompt_target' => '🎯 Send the target Group or Channel (@username, t.me link, invite link, or numeric ID):',
@@ -77,13 +93,15 @@ return [
 
         // Information
         'info_text' => "ℹ️ About This Bot\n\n"
-            . "Built for Telegram account management, ID/access_hash extraction, and automated member adding via MTProto.\n"
+            . "Built for Telegram account management, live session verification, ID/access_hash extraction, and automated member adding via MTProto.\n"
             . "• ➕ Add Account: Links Telegram accounts via phone + OTP (+ 2FA) with encrypted MySQL storage.\n"
+            . "• 📱 Scan Accounts: Live session check via 🔍 Verify plus ⏱️ 30-second auto-verification with instant logout alerts.\n"
             . "• 🆔 Extract IDs: Scrapes public or hidden-member groups/channels, captures user_id & access_hash, sends UTF-8 ids.csv, and cleans up disk files immediately.\n"
             . "• 👥 Add Members: Uses extracted access_hash targets or uploaded ids.csv directly with configurable delays and Telegram RPC error protection.\n\n"
             . "📌 Commands:\n"
             . "/start — Open Main Menu\n"
             . "/addaccount — Link a Telegram account\n"
+            . "/accounts — Scan & verify registered sessions\n"
             . "/extract — Extract IDs & access_hash to ids.csv\n"
             . "/addmembers — Add members to a target group/channel\n"
             . "/info — Guide & commands\n"
@@ -125,6 +143,11 @@ return [
     'ar' => [
         'welcome' => "👋 مرحباً بك في بوت إدارة وإضافة أعضاء تيليجرام!\nاختر الإجراء المطلوب من القائمة أدناه:",
         'btn_add_account' => '➕ إضافة حساب',
+        'btn_accounts' => '📱 فحص الحسابات',
+        'btn_verify' => '🔍 تحقق :phone',
+        'btn_scan_all' => '🔎 فحص جميع الحسابات',
+        'btn_monitor_on' => '⏱️ الفحص كل 30ث: مفعل',
+        'btn_monitor_off' => '⏱️ الفحص كل 30ث: معطل',
         'btn_extract_ids' => '🆔 استخراج IDs',
         'btn_add_members' => '👥 إضافة أعضاء',
         'btn_add_extracted' => '👥 إضافة المستخرجين (:count)',
@@ -163,6 +186,16 @@ return [
         'add_account_error' => '❌ فشل تسجيل الدخول: :error',
         'no_saved_accounts' => '⚠️ لا توجد حسابات تيليجرام محفوظة. قم بإضافة حساب أولاً.',
 
+        'accounts_menu_title' => "📱 الحسابات المسجلة وفحص الجلسات\n⏱️ الفحص التلقائي كل 30 ثانية: :monitor\n\n:list\n\nاضغط 🔍 تحقق لفحص جلسة أي حساب الآن:",
+        'accounts_status_active' => '✅ نشط',
+        'accounts_status_logged_out' => '🔴 مسجل خروج',
+        'accounts_last_checked_never' => 'لم يُفحص بعد',
+        'accounts_verify_ok' => '✅ الجلسة نشطة للحساب :phone (:label).',
+        'accounts_verify_logged_out' => '🔴 تم تسجيل الخروج من جلسة الحساب :phone! يرجى إعادة إضافته عبر ➕ إضافة حساب.',
+        'accounts_verify_error' => '⚠️ تعذر التحقق من :phone: :error',
+        'accounts_scan_summary' => "🔎 اكتمل فحص الحسابات:\n✅ نشط: :active\n🔴 مسجل خروج: :logged_out\n⚠️ أخطاء: :errors",
+        'session_logged_out_alert' => "🚨 تنبيه الجلسة!\n\n📱 الحساب :phone تم تسجيل الخروج من جلسته على تيليجرام.\nاضغط ➕ إضافة حساب لتسجيل الدخول مجدداً.",
+
         'extract_select_account' => '📱 اختر الحساب المحفوظ لاستخدامه في الاستخراج:',
         'extract_prompt_target' => '🎯 أرسل رابط أو معرف أو يوزر المجموعة أو القناة المستهدفة:',
         'extract_invalid_target' => '⚠️ معرف غير صالح. أرسل @username أو رابطاً أو معرفاً رقمياً صحيحاً.',
@@ -188,13 +221,15 @@ return [
         'add_members_failed' => '❌ خطأ أثناء إضافة الأعضاء: :error',
 
         'info_text' => "ℹ️ حول البوت\n\n"
-            . "بوت لإدارة حسابات تيليجرام، واستخراج المعرفات مع access_hash، وإضافة الأعضاء تلقائياً عبر MTProto.\n"
+            . "بوت لإدارة حسابات تيليجرام، فحص الجلسات، استخراج المعرفات مع access_hash، وإضافة الأعضاء تلقائياً عبر MTProto.\n"
             . "• ➕ إضافة حساب: ربط الحسابات عبر الرقم ورمز التحقق (+ 2FA) مع تشفير الجلسات في MySQL.\n"
+            . "• 📱 فحص الحسابات: زر 🔍 تحقق وفحص تلقائي كل 30 ثانية مع إشعار فوري عند تسجيل خروج أي حساب.\n"
             . "• 🆔 استخراج IDs: سحب الأعضاء (حتى من المجموعات المخفية عبر الرسائل) مع حفظ user_id و access_hash وإرسال ids.csv بترميز UTF-8 ثم حذفه فوراً.\n"
             . "• 👥 إضافة أعضاء: إضافة مباشرة من نتائج الاستخراج أو ملف ids.csv مع احترام التأخير وحماية الحسابات من قيود تيليجرام.\n\n"
             . "📌 الأوامر:\n"
             . "/start — القائمة الرئيسية\n"
             . "/addaccount — إضافة حساب تيليجرام\n"
+            . "/accounts — فحص والتحقق من الجلسات المسجلة\n"
             . "/extract — استخراج IDs و access_hash\n"
             . "/addmembers — إضافة أعضاء لقناة/مجموعة\n"
             . "/info — الشرح والأوامر\n"
@@ -235,6 +270,11 @@ return [
     'es' => [
         'welcome' => "👋 ¡Bienvenido a Telegram Adder Bot!\nElige una opción del menú:",
         'btn_add_account' => '➕ Añadir Cuenta',
+        'btn_accounts' => '📱 Escanear Cuentas',
+        'btn_verify' => '🔍 Verificar :phone',
+        'btn_scan_all' => '🔎 Escanear Todas',
+        'btn_monitor_on' => '⏱️ Verificación 30s: ON',
+        'btn_monitor_off' => '⏱️ Verificación 30s: OFF',
         'btn_extract_ids' => '🆔 Extraer IDs',
         'btn_add_members' => '👥 Añadir Miembros',
         'btn_add_extracted' => '👥 Añadir Extraídos (:count)',
@@ -273,6 +313,16 @@ return [
         'add_account_error' => '❌ Error de inicio de sesión: :error',
         'no_saved_accounts' => '⚠️ No hay cuentas guardadas. Añade una cuenta primero.',
 
+        'accounts_menu_title' => "📱 Cuentas Registradas y Escaneo\n⏱️ Verificación automática 30s: :monitor\n\n:list\n\nPulsa 🔍 Verificar para comprobar una sesión:",
+        'accounts_status_active' => '✅ Activa',
+        'accounts_status_logged_out' => '🔴 Sesión cerrada',
+        'accounts_last_checked_never' => 'Nunca',
+        'accounts_verify_ok' => '✅ Sesión activa para :phone (:label).',
+        'accounts_verify_logged_out' => '🔴 ¡La sesión de :phone fue cerrada! Añádela de nuevo con ➕ Añadir Cuenta.',
+        'accounts_verify_error' => '⚠️ Error al verificar :phone: :error',
+        'accounts_scan_summary' => "🔎 Escaneo completado:\n✅ Activas: :active\n🔴 Cerradas: :logged_out\n⚠️ Errores: :errors",
+        'session_logged_out_alert' => "🚨 ¡Alerta de Sesión!\n\n📱 La cuenta :phone cerró sesión en Telegram.\nPulsa ➕ Añadir Cuenta para iniciar sesión de nuevo.",
+
         'extract_select_account' => '📱 Selecciona la cuenta guardada para la extracción:',
         'extract_prompt_target' => '🎯 Envía el Grupo o Canal objetivo (@usuario, enlace t.me o ID numérico):',
         'extract_invalid_target' => '⚠️ Referencia inválida. Envía un @usuario, enlace o ID válido.',
@@ -298,13 +348,15 @@ return [
         'add_members_failed' => '❌ Error al añadir miembros: :error',
 
         'info_text' => "ℹ️ Información del Bot\n\n"
-            . "Bot de gestión de cuentas de Telegram, extracción de IDs con access_hash y adición de miembros vía MTProto.\n"
+            . "Bot de gestión de cuentas de Telegram, verificación de sesiones, extracción de IDs con access_hash y adición de miembros vía MTProto.\n"
             . "• ➕ Añadir Cuenta: Vincula cuentas con teléfono + OTP (+ 2FA) con sesiones cifradas en MySQL.\n"
+            . "• 📱 Escanear Cuentas: Botón 🔍 Verificar y comprobación automática cada 30s con alerta inmediata si cierra sesión.\n"
             . "• 🆔 Extraer IDs: Extrae miembros (incluso ocultos vía historial), guarda user_id y access_hash, envía ids.csv en UTF-8 y elimina el archivo temporal al instante.\n"
             . "• 👥 Añadir Miembros: Añade directamente desde la extracción o ids.csv con retraso configurable y protección contra errores RPC.\n\n"
             . "📌 Comandos:\n"
             . "/start — Menú principal\n"
             . "/addaccount — Añadir cuenta\n"
+            . "/accounts — Escanear y verificar cuentas\n"
             . "/extract — Extraer IDs y access_hash a ids.csv\n"
             . "/addmembers — Añadir miembros\n"
             . "/info — Información y guía\n"
@@ -345,6 +397,11 @@ return [
     'ru' => [
         'welcome' => "👋 Добро пожаловать в Telegram Adder Bot!\nВыберите действие в меню ниже:",
         'btn_add_account' => '➕ Добавить аккаунт',
+        'btn_accounts' => '📱 Сканировать аккаунты',
+        'btn_verify' => '🔍 Проверить :phone',
+        'btn_scan_all' => '🔎 Проверить все аккаунты',
+        'btn_monitor_on' => '⏱️ Автопроверка 30с: ВКЛ',
+        'btn_monitor_off' => '⏱️ Автопроверка 30с: ВЫКЛ',
         'btn_extract_ids' => '🆔 Извлечь ID',
         'btn_add_members' => '👥 Добавить участников',
         'btn_add_extracted' => '👥 Добавить извлечённых (:count)',
@@ -383,6 +440,16 @@ return [
         'add_account_error' => '❌ Ошибка входа: :error',
         'no_saved_accounts' => '⚠️ Нет сохранённых аккаунтов. Сначала добавьте аккаунт.',
 
+        'accounts_menu_title' => "📱 Зарегистрированные аккаунты и проверка сессий\n⏱️ Автопроверка каждые 30 сек: :monitor\n\n:list\n\nНажмите 🔍 Проверить для мгновенной проверки:",
+        'accounts_status_active' => '✅ Активна',
+        'accounts_status_logged_out' => '🔴 Вышел из сессии',
+        'accounts_last_checked_never' => 'Не проверялся',
+        'accounts_verify_ok' => '✅ Сессия активна для :phone (:label).',
+        'accounts_verify_logged_out' => '🔴 Сессия :phone завершилась (выход)! Добавьте аккаунт заново через ➕ Добавить аккаунт.',
+        'accounts_verify_error' => '⚠️ Ошибка проверки :phone: :error',
+        'accounts_scan_summary' => "🔎 Сканирование завершено:\n✅ Активных: :active\n🔴 Вышли: :logged_out\n⚠️ Ошибок: :errors",
+        'session_logged_out_alert' => "🚨 Уведомление о сессии!\n\n📱 Аккаунт :phone вышел из сессии Telegram.\nНажмите ➕ Добавить аккаунт, чтобы войти снова.",
+
         'extract_select_account' => '📱 Выберите сохранённый аккаунт для извлечения:',
         'extract_prompt_target' => '🎯 Отправьте целевую группу или канал (@username, ссылку t.me или числовой ID):',
         'extract_invalid_target' => '⚠️ Некорректная цель. Отправьте @username, ссылку или числовой ID.',
@@ -408,13 +475,15 @@ return [
         'add_members_failed' => '❌ Ошибка добавления: :error',
 
         'info_text' => "ℹ️ О боте\n\n"
-            . "Бот для управления аккаунтами Telegram, извлечения ID с access_hash и добавления участников через MTProto.\n"
+            . "Бот для управления аккаунтами Telegram, проверки сессий, извлечения ID с access_hash и добавления участников через MTProto.\n"
             . "• ➕ Добавить аккаунт: Вход по номеру и коду (+ 2FA) с шифрованием сессий в MySQL.\n"
+            . "• 📱 Сканировать аккаунты: Кнопка 🔍 Проверить и автопроверка каждые 30 секунд с мгновенным уведомлением о выходе.\n"
             . "• 🆔 Извлечь ID: Сбор участников (включая скрытых по истории сообщений) с сохранением user_id и access_hash, отправкой UTF-8 ids.csv и мгновенным удалением файла.\n"
             . "• 👥 Добавить участников: Добавление напрямую из результатов сбора или ids.csv с настраиваемой задержкой и обработкой ошибок Telegram RPC.\n\n"
             . "📌 Команды:\n"
             . "/start — Главное меню\n"
             . "/addaccount — Добавить аккаунт\n"
+            . "/accounts — Проверить сессии аккаунтов\n"
             . "/extract — Извлечь ID и access_hash\n"
             . "/addmembers — Добавить участников\n"
             . "/info — Описание и команды\n"
@@ -455,6 +524,11 @@ return [
     'zh' => [
         'welcome' => "👋 欢迎使用 Telegram Adder Bot！\n请从下方菜单选择操作：",
         'btn_add_account' => '➕ 添加账号',
+        'btn_accounts' => '📱 扫描账号',
+        'btn_verify' => '🔍 验证 :phone',
+        'btn_scan_all' => '🔎 扫描全部账号',
+        'btn_monitor_on' => '⏱️ 30秒自动验证：开启',
+        'btn_monitor_off' => '⏱️ 30秒自动验证：关闭',
         'btn_extract_ids' => '🆔 提取 ID',
         'btn_add_members' => '👥 添加成员',
         'btn_add_extracted' => '👥 添加已提取成员 (:count)',
@@ -493,6 +567,16 @@ return [
         'add_account_error' => '❌ 登录失败：:error',
         'no_saved_accounts' => '⚠️ 暂无已保存的 Telegram 账号，请先添加账号。',
 
+        'accounts_menu_title' => "📱 已注册账号与会话扫描\n⏱️ 每 30 秒自动验证：:monitor\n\n:list\n\n点击 🔍 验证 立即检测会话状态：",
+        'accounts_status_active' => '✅ 在线有效',
+        'accounts_status_logged_out' => '🔴 已退出登录',
+        'accounts_last_checked_never' => '从未检查',
+        'accounts_verify_ok' => '✅ 账号 :phone (:label) 会话正常。',
+        'accounts_verify_logged_out' => '🔴 账号 :phone 已退出登录！请点击 ➕ 添加账号 重新登录。',
+        'accounts_verify_error' => '⚠️ 验证 :phone 时出错：:error',
+        'accounts_scan_summary' => "🔎 账号扫描完成：\n✅ 正常：:active\n🔴 已退出：:logged_out\n⚠️ 错误：:errors",
+        'session_logged_out_alert' => "🚨 会话警报！\n\n📱 账号 :phone 的 Telegram 会话已退出登录。\n请点击 ➕ 添加账号 重新登录。",
+
         'extract_select_account' => '📱 选择用于提取的已保存账号：',
         'extract_prompt_target' => '🎯 请发送目标群组或频道（@用户名、t.me 链接、邀请链接或数字 ID）：',
         'extract_invalid_target' => '⚠️ 目标格式无效，请发送有效的 @用户名、链接或数字 ID。',
@@ -518,13 +602,15 @@ return [
         'add_members_failed' => '❌ 添加成员出错：:error',
 
         'info_text' => "ℹ️ 关于本机器人\n\n"
-            . "支持 Telegram 账号管理、自动提取 user_id 与 access_hash，以及通过 MTProto 自动添加成员。\n"
+            . "支持 Telegram 账号管理、实时会话验证、自动提取 user_id 与 access_hash，以及通过 MTProto 自动添加成员。\n"
             . "• ➕ 添加账号：通过手机号与验证码（及 2FA）登录，并使用加密 MySQL 存储会话。\n"
+            . "• 📱 扫描账号：支持 🔍 验证 按钮与每 30 秒自动巡检，会话掉线立即通知。\n"
             . "• 🆔 提取 ID：支持公开与隐藏成员群组（消息发送者扫描），捕获 user_id 和 access_hash，发送 UTF-8 ids.csv 并立即从磁盘删除。\n"
             . "• 👥 添加成员：支持直接使用提取结果或上传 ids.csv，可配置延迟并妥善处理 Telegram RPC 限制。\n\n"
             . "📌 指令列表：\n"
             . "/start — 打开主菜单\n"
             . "/addaccount — 添加账号\n"
+            . "/accounts — 扫描并验证已保存账号\n"
             . "/extract — 提取 ID 与 access_hash\n"
             . "/addmembers — 添加成员到群组/频道\n"
             . "/info — 查看说明与指令\n"

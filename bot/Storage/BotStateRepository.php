@@ -472,6 +472,44 @@ final class BotStateRepository
         return $result;
     }
 
+    public function isMonitorWorkerAlive(int $userId, int $staleSeconds = 90): bool
+    {
+        $raw = $this->getSetting('session_monitor_worker_' . $userId);
+        if ($raw === null || $raw === '') {
+            return false;
+        }
+        $decoded = json_decode($raw, true);
+        if (!is_array($decoded)) {
+            return false;
+        }
+        $heartbeat = (int) ($decoded['heartbeat'] ?? 0);
+        return $heartbeat > 0 && (time() - $heartbeat) < $staleSeconds;
+    }
+
+    public function refreshMonitorWorkerHeartbeat(int $userId, string $jobId): void
+    {
+        $payload = json_encode([
+            'job_id' => $jobId,
+            'heartbeat' => time(),
+        ], JSON_UNESCAPED_SLASHES) ?: '{}';
+        $this->setSetting('session_monitor_worker_' . $userId, $payload);
+    }
+
+    public function clearMonitorWorkerHeartbeat(int $userId, string $jobId): void
+    {
+        $key = 'session_monitor_worker_' . $userId;
+        $raw = $this->getSetting($key);
+        if ($raw === null || $raw === '') {
+            return;
+        }
+        $decoded = json_decode($raw, true);
+        if (is_array($decoded) && (string) ($decoded['job_id'] ?? '') !== $jobId) {
+            return;
+        }
+        $stmt = $this->db->pdo()->prepare('DELETE FROM settings WHERE key_name = :key');
+        $stmt->execute([':key' => $key]);
+    }
+
     private function getSetting(string $key): ?string
     {
         $stmt = $this->db->pdo()->prepare('SELECT value_text FROM settings WHERE key_name = :key');

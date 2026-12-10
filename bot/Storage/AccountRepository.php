@@ -61,7 +61,8 @@ final class AccountRepository
     public function listAccounts(int $userId): array
     {
         $stmt = $this->db->pdo()->prepare(
-            'SELECT phone, label, username, authorized_at FROM accounts WHERE user_id = :user_id ORDER BY id ASC'
+            'SELECT phone, label, username, authorized_at, status, monitor_enabled, notified_logout, last_checked_at
+             FROM accounts WHERE user_id = :user_id ORDER BY id ASC'
         );
         $stmt->execute([':user_id' => $userId]);
 
@@ -72,22 +73,46 @@ final class AccountRepository
                 'label' => (string) ($row['label'] ?: $row['phone']),
                 'username' => $row['username'] !== null && $row['username'] !== '' ? (string) $row['username'] : null,
                 'authorized_at' => (string) $row['authorized_at'],
+                'status' => (string) (($row['status'] ?? '') !== '' ? $row['status'] : 'active'),
+                'monitor_enabled' => ((int) ($row['monitor_enabled'] ?? 1)) === 1,
+                'notified_logout' => ((int) ($row['notified_logout'] ?? 0)) === 1,
+                'last_checked_at' => (int) ($row['last_checked_at'] ?? 0),
             ];
         }
         return $accounts;
     }
 
-    public function hasAccount(int $userId, string $phone): bool
+    /** @return array<string, mixed>|null */
+    public function getAccount(int $userId, string $phone): ?array
     {
         $normalized = self::sanitizePhone($phone);
         $stmt = $this->db->pdo()->prepare(
-            'SELECT 1 FROM accounts WHERE user_id = :user_id AND phone = :phone'
+            'SELECT phone, label, username, authorized_at, status, monitor_enabled, notified_logout, last_checked_at
+             FROM accounts WHERE user_id = :user_id AND phone = :phone LIMIT 1'
         );
         $stmt->execute([
             ':user_id' => $userId,
             ':phone' => $normalized,
         ]);
-        return $stmt->fetchColumn() !== false;
+        $row = $stmt->fetch();
+        if ($row === false) {
+            return null;
+        }
+        return [
+            'phone' => (string) $row['phone'],
+            'label' => (string) ($row['label'] ?: $row['phone']),
+            'username' => $row['username'] !== null && $row['username'] !== '' ? (string) $row['username'] : null,
+            'authorized_at' => (string) $row['authorized_at'],
+            'status' => (string) (($row['status'] ?? '') !== '' ? $row['status'] : 'active'),
+            'monitor_enabled' => ((int) ($row['monitor_enabled'] ?? 1)) === 1,
+            'notified_logout' => ((int) ($row['notified_logout'] ?? 0)) === 1,
+            'last_checked_at' => (int) ($row['last_checked_at'] ?? 0),
+        ];
+    }
+
+    public function hasAccount(int $userId, string $phone): bool
+    {
+        return $this->getAccount($userId, $phone) !== null;
     }
 
     public function addOrUpdateAccount(int $userId, string $phone, string $label = '', ?string $username = null): void
@@ -95,12 +120,14 @@ final class AccountRepository
         $phone = self::sanitizePhone($phone);
         $displayLabel = $label !== '' ? $label : $phone;
         $now = gmdate('c');
+        $checkedAt = time();
 
         $stmt = $this->db->pdo()->prepare(
-            'INSERT INTO accounts (user_id, phone, label, username, authorized_at)
-             VALUES (:user_id, :phone, :label, :username, :authorized_at)
+            "INSERT INTO accounts (user_id, phone, label, username, authorized_at, status, monitor_enabled, notified_logout, last_checked_at)
+             VALUES (:user_id, :phone, :label, :username, :authorized_at, 'active', 1, 0, :last_checked_at)
              ON DUPLICATE KEY UPDATE label = VALUES(label), username = VALUES(username),
-             authorized_at = VALUES(authorized_at)'
+             authorized_at = VALUES(authorized_at), status = 'active', notified_logout = 0,
+             last_checked_at = VALUES(last_checked_at)"
         );
         $stmt->execute([
             ':user_id' => $userId,
@@ -108,6 +135,7 @@ final class AccountRepository
             ':label' => $displayLabel,
             ':username' => $username,
             ':authorized_at' => $now,
+            ':last_checked_at' => $checkedAt,
         ]);
     }
 
@@ -115,6 +143,175 @@ final class AccountRepository
     {
         $val = $this->db->pdo()->query('SELECT COUNT(*) FROM accounts')->fetchColumn();
         return (int) $val;
+    }
+
+    /**
+     * Lists accounts due for periodic session verification (monitor_enabled = 1 and not yet marked notified_logout).
+     *
+     * @return array<int, array{user_id: int, phone: string, label: string, status: string, last_checked_at: int}>
+     */
+    public function listDueAccounts(int $intervalSeconds = 30, ?int $onlyUserId = null): array
+    {
+        $cutoff = time() - max(1, $intervalSeconds);
+        $sql = 'SELECT user_id, phone, label, status, last_checked_at
+                FROM accounts
+                WHERE monitor_enabled = 1 AND notified_logout = 0 AND last_checked_at <= :cutoff';
+        $params = [':cutoff' => $cutoff];
+
+        if ($onlyUserId !== null) {
+            $sql .= ' AND user_id = :user_id';
+            $params[':user_id'] = $onlyUserId;
+        }
+        $sql .= ' ORDER BY last_checked_at ASC, id ASC';
+
+        $stmt = $this->db->pdo()->prepare($sql);
+        $stmt->execute($params);
+
+        $due = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $due[] = [
+                'user_id' => (int) $row['user_id'],
+                'phone' => (string) $row['phone'],
+                'label' => (string) ($row['label'] ?: $row['phone']),
+                'status' => (string) (($row['status'] ?? '') !== '' ? $row['status'] : 'active'),
+                'last_checked_at' => (int) $row['last_checked_at'],
+            ];
+        }
+        return $due;
+    }
+
+    /**
+     * Atomically claims an account verification slot so concurrent 30s poll/monitor/worker runners
+     * do not double-verify the same phone number inside the same interval.
+     */
+    public function claimAccountCheck(int $userId, string $phone, int $intervalSeconds = 30, ?int $now = null): bool
+    {
+        $phone = self::sanitizePhone($phone);
+        $ts = $now ?? time();
+        $cutoff = $ts - max(1, $intervalSeconds);
+
+        $stmt = $this->db->pdo()->prepare(
+            'UPDATE accounts
+             SET last_checked_at = :now
+             WHERE user_id = :user_id AND phone = :phone AND last_checked_at <= :cutoff'
+        );
+        $stmt->execute([
+            ':now' => $ts,
+            ':user_id' => $userId,
+            ':phone' => $phone,
+            ':cutoff' => $cutoff,
+        ]);
+
+        return $stmt->rowCount() === 1;
+    }
+
+    public function updateAccountSessionStatus(
+        int $userId,
+        string $phone,
+        string $status,
+        bool $notifiedLogout,
+        int $checkedAt,
+        ?string $label = null,
+        ?string $username = null
+    ): void {
+        $phone = self::sanitizePhone($phone);
+        $fields = [
+            'status = :status',
+            'notified_logout = :notified_logout',
+            'last_checked_at = :last_checked_at',
+        ];
+        $params = [
+            ':status' => $status,
+            ':notified_logout' => $notifiedLogout ? 1 : 0,
+            ':last_checked_at' => $checkedAt,
+            ':user_id' => $userId,
+            ':phone' => $phone,
+        ];
+
+        if ($label !== null && trim($label) !== '') {
+            $fields[] = 'label = :label';
+            $params[':label'] = $label;
+        }
+        if ($username !== null) {
+            $fields[] = 'username = :username';
+            $params[':username'] = $username !== '' ? $username : null;
+        }
+
+        $sql = 'UPDATE accounts SET ' . implode(', ', $fields) . ' WHERE user_id = :user_id AND phone = :phone';
+        $stmt = $this->db->pdo()->prepare($sql);
+        $stmt->execute($params);
+    }
+
+    /**
+     * Atomically marks an account as logged_out + notified_logout=1. Returns true only on the
+     * transition from notified_logout=0 -> 1 so users never receive duplicate logout alerts.
+     */
+    public function claimLogoutNotification(int $userId, string $phone, int $checkedAt): bool
+    {
+        $phone = self::sanitizePhone($phone);
+        $stmt = $this->db->pdo()->prepare(
+            "UPDATE accounts
+             SET status = 'logged_out', notified_logout = 1, last_checked_at = :last_checked_at
+             WHERE user_id = :user_id AND phone = :phone AND notified_logout = 0"
+        );
+        $stmt->execute([
+            ':last_checked_at' => $checkedAt,
+            ':user_id' => $userId,
+            ':phone' => $phone,
+        ]);
+
+        if ($stmt->rowCount() === 1) {
+            return true;
+        }
+
+        // Still ensure status and last_checked_at stay current if already notified earlier.
+        $touch = $this->db->pdo()->prepare(
+            "UPDATE accounts
+             SET status = 'logged_out', last_checked_at = :last_checked_at
+             WHERE user_id = :user_id AND phone = :phone"
+        );
+        $touch->execute([
+            ':last_checked_at' => $checkedAt,
+            ':user_id' => $userId,
+            ':phone' => $phone,
+        ]);
+
+        return false;
+    }
+
+    public function isUserMonitorEnabled(int $userId): bool
+    {
+        $stmt = $this->db->pdo()->prepare(
+            'SELECT MAX(monitor_enabled) FROM accounts WHERE user_id = :user_id'
+        );
+        $stmt->execute([':user_id' => $userId]);
+        $val = $stmt->fetchColumn();
+        if ($val === null || $val === false) {
+            return false;
+        }
+        return ((int) $val) === 1;
+    }
+
+    public function hasActiveMonitorTargets(int $userId): bool
+    {
+        $stmt = $this->db->pdo()->prepare(
+            'SELECT 1 FROM accounts WHERE user_id = :user_id AND monitor_enabled = 1 AND notified_logout = 0 LIMIT 1'
+        );
+        $stmt->execute([':user_id' => $userId]);
+        return $stmt->fetchColumn() !== false;
+    }
+
+    public function toggleUserMonitor(int $userId): bool
+    {
+        $next = !$this->isUserMonitorEnabled($userId);
+        $stmt = $this->db->pdo()->prepare(
+            'UPDATE accounts SET monitor_enabled = :enabled WHERE user_id = :user_id'
+        );
+        $stmt->execute([
+            ':enabled' => $next ? 1 : 0,
+            ':user_id' => $userId,
+        ]);
+        return $next;
     }
 
     /**

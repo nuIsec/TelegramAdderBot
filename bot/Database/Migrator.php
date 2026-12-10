@@ -28,6 +28,8 @@ final class Migrator
             $pdo->exec($sql);
         }
 
+        $this->ensureAccountMonitorColumns($pdo);
+
         $applied = [];
         $migrationsDir = $this->baseDir . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations';
         if (!is_dir($migrationsDir)) {
@@ -119,7 +121,12 @@ final class Migrator
                 label VARCHAR(255) NOT NULL DEFAULT '',
                 username VARCHAR(191) NULL,
                 authorized_at VARCHAR(64) NOT NULL,
-                UNIQUE KEY uniq_user_phone (user_id, phone)
+                status VARCHAR(32) NOT NULL DEFAULT 'active',
+                monitor_enabled TINYINT(1) NOT NULL DEFAULT 1,
+                notified_logout TINYINT(1) NOT NULL DEFAULT 0,
+                last_checked_at BIGINT NOT NULL DEFAULT 0,
+                UNIQUE KEY uniq_user_phone (user_id, phone),
+                KEY idx_accounts_monitor (monitor_enabled, notified_logout, last_checked_at)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 
             "CREATE TABLE IF NOT EXISTS mtproto_sessions (
@@ -147,5 +154,29 @@ final class Migrator
                 updated_at VARCHAR(64) NOT NULL
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
         ];
+    }
+
+    private function ensureAccountMonitorColumns(PDO $pdo): void
+    {
+        $rows = $pdo->query('SHOW COLUMNS FROM accounts')->fetchAll(PDO::FETCH_ASSOC);
+        $existing = [];
+        foreach ($rows as $row) {
+            if (isset($row['Field'])) {
+                $existing[(string) $row['Field']] = true;
+            }
+        }
+
+        $alterations = [
+            'status' => "ALTER TABLE accounts ADD COLUMN status VARCHAR(32) NOT NULL DEFAULT 'active' AFTER authorized_at",
+            'monitor_enabled' => 'ALTER TABLE accounts ADD COLUMN monitor_enabled TINYINT(1) NOT NULL DEFAULT 1 AFTER status',
+            'notified_logout' => 'ALTER TABLE accounts ADD COLUMN notified_logout TINYINT(1) NOT NULL DEFAULT 0 AFTER monitor_enabled',
+            'last_checked_at' => 'ALTER TABLE accounts ADD COLUMN last_checked_at BIGINT NOT NULL DEFAULT 0 AFTER notified_logout',
+        ];
+
+        foreach ($alterations as $column => $sql) {
+            if (!isset($existing[$column])) {
+                $pdo->exec($sql);
+            }
+        }
     }
 }

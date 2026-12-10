@@ -114,7 +114,7 @@ final class ForceSubscribeService
             $member = $this->api->getChatMember($target, $botId);
             $status = (string) ($member['status'] ?? 'left');
             return in_array($status, ['administrator', 'creator'], true);
-        } catch (Throwable) {
+        } catch (Throwable $e) {
             return false;
         }
     }
@@ -135,7 +135,7 @@ final class ForceSubscribeService
         try {
             $me = $this->api->getMe();
             $botId = (int) ($me['id'] ?? 0);
-        } catch (Throwable) {
+        } catch (Throwable $e) {
             return [];
         }
 
@@ -154,7 +154,7 @@ final class ForceSubscribeService
                 if (in_array($userStatus, ['left', 'kicked'], true)) {
                     $missing[] = $channel;
                 }
-            } catch (Throwable) {
+            } catch (Throwable $e) {
                 // If Telegram denies checking this channel (e.g. bot was removed), skip blocking users
                 continue;
             }

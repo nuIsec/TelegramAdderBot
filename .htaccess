@@ -13,7 +13,7 @@ Options -Indexes
     </IfModule>
 </FilesMatch>
 
-<FilesMatch "^(migrate|poll|worker)\.php$">
+<FilesMatch "^(migrate|poll|worker|monitor)\.php$">
     <IfModule mod_authz_core.c>
         Require all denied
     </IfModule>

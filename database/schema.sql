@@ -50,7 +50,12 @@ CREATE TABLE IF NOT EXISTS accounts (
     label VARCHAR(255) NOT NULL DEFAULT '',
     username VARCHAR(191) NULL,
     authorized_at VARCHAR(64) NOT NULL,
-    UNIQUE KEY uniq_user_phone (user_id, phone)
+    status VARCHAR(32) NOT NULL DEFAULT 'active',
+    monitor_enabled TINYINT(1) NOT NULL DEFAULT 1,
+    notified_logout TINYINT(1) NOT NULL DEFAULT 0,
+    last_checked_at BIGINT NOT NULL DEFAULT 0,
+    UNIQUE KEY uniq_user_phone (user_id, phone),
+    KEY idx_accounts_monitor (monitor_enabled, notified_logout, last_checked_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Encrypted MTProto session archives (AES-256-GCM) to prevent plaintext session leaks

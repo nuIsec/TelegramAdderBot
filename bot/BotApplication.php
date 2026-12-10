@@ -161,6 +161,7 @@ final class BotApplication
                 '/start' => $this->userFlow->sendMainMenu($chatId, $userId, $lang),
                 '/help', '/info' => $this->userFlow->showInfo($chatId, $lang),
                 '/addaccount' => $this->userFlow->startAddAccount($chatId, $userId, $lang),
+                '/accounts', '/scan' => $this->userFlow->showAccountsMonitorMenu($chatId, $userId, $lang),
                 '/extract' => $this->userFlow->startExtract($chatId, $userId, $lang),
                 '/addmembers' => $this->userFlow->startAddMembers($chatId, $userId, $lang),
                 '/cancel' => $this->userFlow->sendMainMenu($chatId, $userId, $lang),

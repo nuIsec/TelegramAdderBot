@@ -35,19 +35,22 @@ final class BotApiClient
             throw new RuntimeException('Failed to initialize cURL.');
         }
 
-        $payload = json_encode($params, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        curl_setopt_array($ch, [
-            CURLOPT_POST => true,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
-            CURLOPT_POSTFIELDS => $payload !== false ? $payload : '{}',
-            CURLOPT_CONNECTTIMEOUT => 10,
-            CURLOPT_TIMEOUT => $timeout,
-        ]);
+        try {
+            $payload = json_encode($params, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            curl_setopt_array($ch, [
+                CURLOPT_POST => true,
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+                CURLOPT_POSTFIELDS => $payload !== false ? $payload : '{}',
+                CURLOPT_CONNECTTIMEOUT => 10,
+                CURLOPT_TIMEOUT => $timeout,
+            ]);
 
-        $raw = curl_exec($ch);
-        $err = curl_error($ch);
-        curl_close($ch);
+            $raw = curl_exec($ch);
+            $err = curl_error($ch);
+        } finally {
+            $ch = null;
+        }
 
         if (!is_string($raw) || $raw === '') {
             throw new RuntimeException("Telegram Bot API request failed ({$method}): {$err}");
@@ -111,7 +114,7 @@ final class BotApiClient
 
         try {
             return $this->call('editMessageText', $params);
-        } catch RuntimeException $e) {
+        } catch (RuntimeException $e) {
             if (str_contains($e->getMessage(), 'message is not modified')) {
                 return null;
             }
@@ -128,7 +131,7 @@ final class BotApiClient
         }
         try {
             $this->call('answerCallbackQuery', $params);
-        } catch RuntimeException) {
+        } catch (RuntimeException $e) {
             // Callback query may already have expired; ignore safely.
         }
     }
@@ -157,17 +160,20 @@ final class BotApiClient
             $postFields['caption'] = $caption;
         }
 
-        curl_setopt_array($ch, [
-            CURLOPT_POST => true,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_POSTFIELDS => $postFields,
-            CURLOPT_CONNECTTIMEOUT => 15,
-            CURLOPT_TIMEOUT => 60,
-        ]);
+        try {
+            curl_setopt_array($ch, [
+                CURLOPT_POST => true,
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_POSTFIELDS => $postFields,
+                CURLOPT_CONNECTTIMEOUT => 15,
+                CURLOPT_TIMEOUT => 60,
+            ]);
 
-        $raw = curl_exec($ch);
-        $err = curl_error($ch);
-        curl_close($ch);
+            $raw = curl_exec($ch);
+            $err = curl_error($ch);
+        } finally {
+            $ch = null;
+        }
 
         if (!is_string($raw) || $raw === '') {
             throw new RuntimeException("sendDocument failed: {$err}");
@@ -222,15 +228,18 @@ final class BotApiClient
             throw new RuntimeException('Failed to initialize cURL for downloadFile.');
         }
 
-        curl_setopt_array($ch, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_CONNECTTIMEOUT => 10,
-            CURLOPT_TIMEOUT => 30,
-        ]);
-        $data = curl_exec($ch);
-        $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $err = curl_error($ch);
-        curl_close($ch);
+        try {
+            curl_setopt_array($ch, [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_CONNECTTIMEOUT => 10,
+                CURLOPT_TIMEOUT => 30,
+            ]);
+            $data = curl_exec($ch);
+            $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            $err = curl_error($ch);
+        } finally {
+            $ch = null;
+        }
 
         if (!is_string($data) || $httpCode >= 400) {
             throw new RuntimeException("Failed to download file (HTTP {$httpCode}): {$err}");

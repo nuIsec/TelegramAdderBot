@@ -344,7 +344,7 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                         break;
                     }
                 }
-            } catch (Throwable) {
+            } catch (Throwable $e) {
                 $failed++;
             }
 
@@ -443,7 +443,7 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                         continue;
                     }
                     return;
-                } catch (Throwable) {
+                } catch (Throwable $e) {
                     return;
                 }
 
@@ -508,7 +508,7 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                     continue;
                 }
                 break;
-            } catch (Throwable) {
+            } catch (Throwable $e) {
                 break;
             }
 
@@ -587,7 +587,7 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                         'access_hash' => (int) $resolvedHash,
                     ];
                 }
-            } catch (Throwable) {
+            } catch (Throwable $e) {
                 // Try username fallback below if available
             }
         }
@@ -629,7 +629,7 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                 ];
             }
             return $username;
-        } catch (Throwable) {
+        } catch (Throwable $e) {
             return null;
         }
     }
@@ -696,7 +696,7 @@ final class MadelineProtoBridge implements MtprotoClientInterface
     {
         try {
             $this->accounts?->syncSessionByPath($sessionPath);
-        } catch (Throwable) {
+        } catch (Throwable $e) {
             // Do not interrupt active MTProto session on background snapshot warning.
         }
     }

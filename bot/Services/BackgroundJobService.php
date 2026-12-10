@@ -7,15 +7,16 @@ namespace App\Services;
 use App\Config\Config;
 use App\Localization\Translator;
 use App\Mtproto\MtprotoClientInterface;
+use App\Storage\AccountRepository;
 use App\Storage\BotStateRepository;
 use App\Telegram\BotApiClient;
 use App\Telegram\InlineKeyboard;
 use Throwable;
 
 /**
- * Executes long-running MTProto extraction and member-addition jobs either
- * via detached CLI worker (`worker.php`) during webhook requests, or inline
- * (flushing HTTP 200 first when fastcgi_finish_request is available) when exec() is disabled.
+ * Executes long-running MTProto extraction, member-addition, and 30-second
+ * session verification jobs either via detached CLI worker (`worker.php`)
+ * during webhook requests, or inline when exec() is disabled.
  */
 final class BackgroundJobService
 {
@@ -28,6 +29,8 @@ final class BackgroundJobService
         private readonly Translator $translator,
         private readonly MtprotoClientInterface $mtproto,
         private readonly CsvExportService $csvExport,
+        private readonly ?AccountRepository $accounts = null,
+        private readonly ?SessionMonitorService $monitor = null,
     ) {
     }
 
@@ -42,12 +45,7 @@ final class BackgroundJobService
         $jobId = $this->state->createJob($payload);
 
         if (PHP_SAPI !== 'cli' && $this->canSpawnCliWorker()) {
-            $workerScript = $this->config->baseDir . DIRECTORY_SEPARATOR . 'worker.php';
-            $cmd = escapeshellarg($this->config->phpBinary)
-                . ' ' . escapeshellarg($workerScript)
-                . ' ' . escapeshellarg($jobId)
-                . ' > /dev/null 2>&1 &';
-            @exec($cmd);
+            $this->spawnCliWorker($jobId);
             return;
         }
 
@@ -56,6 +54,36 @@ final class BackgroundJobService
         }
 
         $this->runJob($jobId);
+    }
+
+    /**
+     * Ensures a detached 30-second session verification loop is running for a user's
+     * monitored accounts when running under webhook + CLI exec().
+     */
+    public function ensureSessionMonitorRunning(int $userId, int $chatId, string $lang): bool
+    {
+        if (PHP_SAPI === 'cli' || !$this->canSpawnCliWorker()) {
+            return false;
+        }
+        if ($this->accounts === null || $this->monitor === null) {
+            return false;
+        }
+        if (!$this->accounts->hasActiveMonitorTargets($userId)) {
+            return false;
+        }
+        if ($this->state->isMonitorWorkerAlive($userId, 90)) {
+            return true;
+        }
+
+        $jobId = $this->state->createJob([
+            'type' => 'session_monitor',
+            'user_id' => $userId,
+            'chat_id' => $chatId,
+            'lang' => $lang,
+        ]);
+        $this->state->refreshMonitorWorkerHeartbeat($userId, $jobId);
+        $this->spawnCliWorker($jobId);
+        return true;
     }
 
     public function runJob(string $jobId): void
@@ -74,9 +102,62 @@ final class BackgroundJobService
                 $this->executeExtract($job);
             } elseif ($type === 'add_members') {
                 $this->executeAddMembers($job);
+            } elseif ($type === 'session_monitor') {
+                $this->executeSessionMonitor($jobId, $job);
             }
         } finally {
             $this->state->deleteJob($jobId);
+        }
+    }
+
+    /** @param array<string, mixed> $job */
+    private function executeSessionMonitor(string $jobId, array $job): void
+    {
+        if ($this->accounts === null || $this->monitor === null) {
+            return;
+        }
+
+        $userId = (int) ($job['user_id'] ?? 0);
+        if ($userId <= 0) {
+            return;
+        }
+
+        $maxCycles = 720; // 6 hours at 30s intervals, then cleanly hand off to a fresh worker
+        try {
+            for ($cycle = 0; $cycle < $maxCycles; $cycle++) {
+                if (!$this->accounts->hasActiveMonitorTargets($userId)) {
+                    break;
+                }
+
+                $this->state->refreshMonitorWorkerHeartbeat($userId, $jobId);
+
+                try {
+                    $this->monitor->tickDueChecks(SessionMonitorService::CHECK_INTERVAL_SECONDS, $userId);
+                } catch (Throwable $e) {
+                    error_log('[TelegramAdderBot:session_monitor_tick] ' . get_class($e) . ': ' . $e->getMessage());
+                }
+
+                if (!$this->accounts->hasActiveMonitorTargets($userId)) {
+                    break;
+                }
+
+                sleep(SessionMonitorService::CHECK_INTERVAL_SECONDS);
+            }
+
+            if ($this->accounts->hasActiveMonitorTargets($userId) && $this->canSpawnCliWorker()) {
+                $this->state->clearMonitorWorkerHeartbeat($userId, $jobId);
+                $nextJobId = $this->state->createJob([
+                    'type' => 'session_monitor',
+                    'user_id' => $userId,
+                    'chat_id' => (int) ($job['chat_id'] ?? $userId),
+                    'lang' => (string) ($job['lang'] ?? 'en'),
+                ]);
+                $this->state->refreshMonitorWorkerHeartbeat($userId, $nextJobId);
+                $this->spawnCliWorker($nextJobId);
+                return;
+            }
+        } finally {
+            $this->state->clearMonitorWorkerHeartbeat($userId, $jobId);
         }
     }
 
@@ -291,7 +372,7 @@ final class BackgroundJobService
     {
         try {
             $this->api->editMessageText($chatId, $messageId, $text, $replyMarkup);
-        } catch (Throwable) {
+        } catch (Throwable $e) {
             // Do not abort active job if user deleted progress message or Telegram briefly throttles edits.
         }
     }
@@ -320,6 +401,16 @@ final class BackgroundJobService
             @ob_end_flush();
             @flush();
         }
+    }
+
+    private function spawnCliWorker(string $jobId): void
+    {
+        $workerScript = $this->config->baseDir . DIRECTORY_SEPARATOR . 'worker.php';
+        $cmd = escapeshellarg($this->config->phpBinary)
+            . ' ' . escapeshellarg($workerScript)
+            . ' ' . escapeshellarg($jobId)
+            . ' > /dev/null 2>&1 &';
+        @exec($cmd);
     }
 
     private function canSpawnCliWorker(): bool

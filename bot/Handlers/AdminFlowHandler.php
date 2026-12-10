@@ -236,7 +236,7 @@ final class AdminFlowHandler
                 try {
                     $this->api->sendMessage($targetId, $broadcastText);
                     $sent++;
-                } catch (Throwable) {
+                } catch (Throwable $e) {
                     $failed++;
                 }
             }
@@ -251,7 +251,7 @@ final class AdminFlowHandler
 
             try {
                 $this->api->editMessageText($chatId, $messageId, $doneText, $markup);
-            } catch (Throwable) {
+            } catch (Throwable $e) {
                 $this->api->sendMessage($chatId, $doneText, $markup);
             }
         }
