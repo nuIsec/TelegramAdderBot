@@ -1,0 +1,80 @@
+You are a senior PHP and Telegram Bot API / MTProto architect. Inspect and read the GitHub repository `https://github.com/saifalisew1508/Telegram-Members-Adder.git` thoroughly, file by file and line by line, before writing any code. Understand its logic, session/account handling, group/channel targeting, ID extraction logic, and member-adding flow, then port and adapt its core functionality from Python into a clean, modular **PHP** Telegram Bot application.
+
+### STRICT EXECUTION RULES (NON-NEGOTIABLE)
+1. **Strictly Scope-Bound:** Implement ONLY what is explicitly requested in this prompt. Do NOT invent extra features, unrequested menus, web dashboards, or assumptions of your own.
+2. **No Web UI / No Frontend Files:** This project runs strictly as a Telegram Bot in PHP. Do NOT create any web interface, HTML/CSS/JS frontend templates, or web UI assets. If an HTTP endpoint is used (such as a webhook entry point), keep it strictly minimal for Telegram webhook updates/cron execution with zero web UI files.
+3. **Inspect Line-by-Line First:** Read every relevant file in `https://github.com/saifalisew1508/Telegram-Members-Adder.git` line by line and map its behavior into PHP. Where the repository lacks a feature required by this prompt (such as MTProto user-session login/OTP flow, real-time progress bar editing, or CSV generation), implement that specific requested mechanism cleanly in PHP while preserving the repository's core logic and workflow wherever applicable.
+
+---
+
+### 1. ENVIRONMENT & CONFIGURATION (`.env`)
+- Load all configuration strictly from a `.env` file (never hardcode tokens or IDs).
+- Include support in `.env` for:
+  - `BOT_TOKEN` (Telegram Bot API token)
+  - `ADMIN_IDS` (comma-separated Telegram user IDs allowed to access the Admin Panel)
+  - `DEFAULT_LANGUAGE` (default bot language, set to `en` by default, and dynamically switchable/overridable by the admin)
+  - Telegram API credentials (`API_ID`, `API_HASH`) and storage paths for user sessions, temporary exports, and bot state.
+
+---
+
+### 2. MULTI-LANGUAGE SUPPORT (Default: English)
+- Support **5 languages** across all bot messages, inline keyboards, prompts, and statuses:
+  1. **English (`en`)** — **Default language**
+  2. **Arabic (`ar`)**
+  3. **Spanish (`es`)**
+  4. **Russian (`ru`)**
+  5. **Chinese (`zh`)**
+- Allow the **Admin** from the Admin Panel to set the **default language** that new users get when first entering the bot.
+
+---
+
+### 3. TRANSPARENT INLINE BUTTON STYLE
+- Format inline keyboard button labels cleanly with a transparent/minimal visual style (using clean spacing/brackets or unobtrusive formatting without heavy decorative emojis or boxy clutter where transparent/minimal button styling is intended), keeping every button concise, clear, and functional across both User and Admin menus.
+
+---
+
+### 4. ADMIN PANEL (Accessible Only via `ADMIN_IDS` in `.env`)
+- Restrict Admin Panel access strictly to user IDs listed in `ADMIN_IDS` in `.env`. Reject unauthorized users silently or with a clear access-denied message.
+- Inside the Admin Panel, provide:
+  - **Force Subscribe (اشتراط إجباري) management:** Add/remove/view required channel(s) for force subscription. Enforce that the **bot itself must be a member/admin of any channel added to Force Subscribe**; validate/warn if the bot is not in the channel before enabling or enforcing it.
+  - **Default Language selector:** Choose which of the 5 languages (`en`, `ar`, `es`, `ru`, `zh`) is the default for users entering the bot.
+  - **Admin operational controls:** Provide essential bot administration controls strictly tied to bot operation (such as viewing bot stats/users, managing force-subscribe channels, toggling bot maintenance/status, and broadcasting a notice to bot users—without adding unrelated bloat).
+
+---
+
+### 5. USER MENU & EXACT WORKFLOWS
+
+#### A. `Add Account`
+- Allows a user to add/link a Telegram account:
+  1. Prompt the user to enter their **phone number**.
+  2. Trigger sending the login code to that Telegram account and prompt the user to enter the received verification code (and 2FA password if required by the account).
+  3. Complete and save the session securely so the user can select it for operations.
+
+#### B. `Extracting IDs`
+- Replicate the target group/channel ID extraction concept from `https://github.com/saifalisew1508/Telegram-Members-Adder.git`.
+- Prompt the user to provide the target **Group** or **Channel** (username, invite/link, or ID) to extract IDs from.
+- During extraction, **edit/update a single progress message in place** (NOT stacked as separate lines/messages) showing a single continuous progress bar from `0%` to `100%` in steps (e.g., `░░░░░░░░░░ 0%`, `█░░░░░░░░░ 10%`, `██░░░░░░░░ 20%`, up to `██████████ 100%`).
+- Once finished:
+  - Display the completion message showing the total count: `تم استخراج ($ids) ID` (localized in the active language while preserving the exact count `$ids`).
+  - Send the generated `ids.csv` file directly to the user below/with the result.
+  - **Immediately delete `ids.csv` from the server/hosting storage** right after sending it to the user so no extracted CSV file remains stored on disk.
+
+#### C. `Add Members`
+- Based on the member-adding logic and flow from `https://github.com/saifalisew1508/Telegram-Members-Adder.git`:
+  1. When the user presses **Add Members**, display a list to **select which saved account** will perform the additions.
+  2. Prompt the user to send the **username of the target channel/group** they want to add members to.
+  3. As soon as the target group/channel is provided, inform the user that **the bot must be an admin in the channel/group** in order to verify that member additions succeed.
+  4. Below this step, provide **Back** (`رجوع`) and **Next** (`التالي`) buttons.
+  5. Clicking **Next** prompts the user to **enter the delay in seconds between each addition and the next**.
+  6. Provide a **Confirm** (`تأكيد`) button below to start/confirm execution using the selected account, target channel/group, and per-addition delay.
+
+#### D. `Information`
+- Placed below the main action buttons.
+- Displays the **project concept/idea** and a clear list of **bot commands and how each feature works**, adapted from `https://github.com/saifalisew1508/Telegram-Members-Adder.git` and this bot's commands.
+
+---
+
+### 6. BOT COMMANDS & TECHNICAL IMPLEMENTATION DETAILS
+- Include full command handlers (e.g., `/start`, `/help`, `/addaccount`, `/extract`, `/addmembers`, `/info`, `/admin`, `/lang`) mapped cleanly to the same flows as the buttons.
+- Clearly document and implement how ID extraction from groups/channels and member addition work based on `https://github.com/saifalisew1508/Telegram-Members-Adder.git`, and explain clearly in code comments and setup notes any PHP MTProto/CLI worker requirements needed for user-account actions (`Add Account`, `Extracting IDs`, `Add Members`) alongside standard Bot API actions (`Force Subscribe` checks, menus, `ids.csv` delivery & immediate unlink/deletion).
+- Organize the PHP codebase cleanly into well-structured `.php` files (e.g., config/env loader, localization strings, storage/session/state handlers, Telegram Bot API client, MTProto/worker bridge ported from the Python repo logic, command & callback routers, and webhook/entry script) with **no web UI files**.

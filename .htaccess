@@ -1,0 +1,29 @@
+# Leak prevention for Apache / LiteSpeed when project root is served via HTTP.
+# Only webhook.php should be reachable externally; block all internal PHP, DB, session, and env files.
+
+Options -Indexes
+
+<FilesMatch "\.(env|db|sqlite|sqlite3|sql|json|log|lock|md|MD|madeline|ipc|php~)$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+<FilesMatch "^(migrate|poll|worker)\.php$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteRule ^(bot|database|storage|vendor)/ - [F,L]
+</IfModule>

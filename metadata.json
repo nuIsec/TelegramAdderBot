@@ -1,0 +1,6 @@
+{
+  "name": "Telegram Members & IDs Bot (PHP)",
+  "description": "Modular PHP Telegram Bot using Bot API and MTProto for session login, ID extraction, member addition, multi-language support, and admin force-subscribe controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
