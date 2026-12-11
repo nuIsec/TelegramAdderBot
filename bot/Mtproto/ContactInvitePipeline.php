@@ -24,7 +24,7 @@ final class ContactInvitePipeline
      *   first_name: string,
      *   last_name: string
      * } $memberMeta
-     * @return array{outcome: string, resolved_user: mixed}
+     * @return array{outcome: string, resolved_user: mixed, contact_added: bool}
      */
     public function execute(
         API $api,
@@ -56,10 +56,31 @@ final class ContactInvitePipeline
             }
         } catch (Throwable $e) {
             $classified = TelegramErrorClassifier::classifyThrowable($e);
-            if (!$classified['is_contact_benign']) {
+            $upperCode = strtoupper($classified['code']);
+
+            // Immediately propagate session death, flood controls, or invalid-peer hashes
+            // so caller can trigger account failover / flood wait / cross-account peer rescue.
+            if (
+                $classified['is_session_dead']
+                || $classified['flood_wait_seconds'] > 0
+                || str_contains($upperCode, 'PEER_FLOOD')
+                || $classified['is_peer_resolvable_retry']
+            ) {
                 throw $e;
             }
+
+            // If contacts->addContact hits a contact-phase limit (e.g. USERS_TOO_MUCH / CONTACTS_LIMIT /
+            // PRIVACY_PREMIUM_REQUIRED / mutual), fall through and still attempt single-user invite.
+            if (!$classified['is_contact_benign']) {
+                error_log(sprintf(
+                    '[TelegramAdderBot:add_contact_fallback] phone=%s code=%s',
+                    $accountPhone,
+                    $classified['code']
+                ));
+            }
         }
+
+        $cleanupRef = $inviteUser;
 
         try {
             if (in_array($targetType, ['supergroup', 'channel'], true) || $targetType === '') {
@@ -82,16 +103,18 @@ final class ContactInvitePipeline
                 return [
                     'outcome' => 'privacy_restricted',
                     'resolved_user' => $inviteUser,
+                    'contact_added' => $contactAdded,
                 ];
             }
 
             return [
                 'outcome' => 'added',
                 'resolved_user' => $inviteUser,
+                'contact_added' => $contactAdded,
             ];
         } finally {
             if ($contactAdded) {
-                $this->deleteContactSafely($api, $inviteUser, $accountPhone);
+                $this->deleteContactSafely($api, $cleanupRef, $accountPhone);
             }
         }
     }

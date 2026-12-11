@@ -540,12 +540,17 @@ final class BackgroundJobService
             if (($result['stopped_reason'] ?? null) === 'USER_STOPPED') {
                 $doneText .= $this->translator->get('add_members_stopped_by_user', $lang);
             } elseif (!empty($result['stopped_reason'])) {
+                $stopCode = (string) $result['stopped_reason'];
                 $doneText .= $this->translator->get('add_members_stopped_reason', $lang, [
-                    'reason' => (string) $result['stopped_reason'],
+                    'reason' => $stopCode,
                 ]);
-                if (!empty($result['stopped_diagnostic'])) {
+                $diagDetails = trim((string) ($result['stopped_diagnostic'] ?? ''));
+                if ($diagDetails === '') {
+                    $diagDetails = ErrorSanitizer::explainRpcCode($stopCode);
+                }
+                if ($diagDetails !== '' && $diagDetails !== $stopCode) {
                     $doneText .= $this->translator->get('add_members_stopped_diagnostic', $lang, [
-                        'details' => (string) $result['stopped_diagnostic'],
+                        'details' => $diagDetails,
                     ]);
                 }
             }

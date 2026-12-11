@@ -437,6 +437,8 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                 'info' => null,
                 'type' => '',
                 'chat_id' => 0,
+                'is_broadcast' => false,
+                'participants_count' => 0,
                 'added_count' => 0,
                 'active' => true,
                 'dialogs_warmed' => false,
@@ -489,17 +491,36 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                 }
 
                 $type = (string) ($info['type'] ?? '');
+                if ($type === 'chat' && !empty($info['Chat']['migrated_to']['channel_id'])) {
+                    $peer = (int) ('-100' . $info['Chat']['migrated_to']['channel_id']);
+                    $info = $api->getInfo($peer);
+                    $type = (string) ($info['type'] ?? 'supergroup');
+                }
                 if (in_array($type, ['supergroup', 'channel'], true)) {
                     $this->ensureJoinedTarget($api, $peer);
                     $info = $api->getInfo($peer);
                     $type = (string) ($info['type'] ?? $type);
                 }
 
+                $fullInfo = [];
+                try {
+                    $fullInfo = $api->getFullInfo($peer);
+                } catch (Throwable $e) {
+                    $fullInfo = [];
+                }
+
+                $chatObj = is_array($fullInfo['Chat'] ?? null)
+                    ? $fullInfo['Chat']
+                    : (is_array($info['Chat'] ?? null) ? $info['Chat'] : []);
+
                 $ctx['api'] = $api;
                 $ctx['peer'] = $peer;
                 $ctx['info'] = $info;
                 $ctx['type'] = $type;
-                $ctx['chat_id'] = abs((int) ($info['Chat']['id'] ?? $info['chat_id'] ?? $info['bot_api_id'] ?? 0));
+                $ctx['chat_id'] = abs((int) ($chatObj['id'] ?? $info['chat_id'] ?? $info['bot_api_id'] ?? 0));
+                $ctx['is_broadcast'] = $type === 'channel'
+                    || (!empty($chatObj['broadcast']) && empty($chatObj['megagroup']));
+                $ctx['participants_count'] = (int) ($fullInfo['full']['participants_count'] ?? 0);
                 return true;
             } catch (Throwable $e) {
                 $classified = TelegramErrorClassifier::classifyThrowable($e);
@@ -542,6 +563,8 @@ final class MadelineProtoBridge implements MtprotoClientInterface
 
         $accountIdx = 0;
         $addsSinceSwitch = 0;
+        $consecutiveUsersTooMuch = 0;
+        $customStoppedDiagnostic = null;
 
         foreach ($targets as $index => $rawRef) {
             $resumeNotice = static fn(bool $isNowPaused) => $emitProgress(0, (string) ($accountContexts[$accountIdx]['phone'] ?? ''));
@@ -619,6 +642,8 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                             $activePhone
                         );
 
+                        $consecutiveUsersTooMuch = 0;
+
                         if ($pipelineResult['outcome'] === 'privacy_restricted') {
                             $privacyRestricted++;
                             $processed++;
@@ -658,6 +683,7 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                         $bucket = $classified['bucket'];
 
                         if ($bucket === 'already_in') {
+                            $consecutiveUsersTooMuch = 0;
                             $alreadyIn++;
                             $processed++;
                             $emitProgress(0, $activePhone);
@@ -665,6 +691,7 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                         }
 
                         if ($bucket === 'privacy_restricted') {
+                            $consecutiveUsersTooMuch = 0;
                             $privacyRestricted++;
                             $processed++;
                             $emitProgress(0, $activePhone);
@@ -743,6 +770,81 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                             }
                         }
 
+                        if ($classified['is_users_too_much']) {
+                            $consecutiveUsersTooMuch++;
+
+                            if ((int) ($ctx['participants_count'] ?? 0) === 0) {
+                                try {
+                                    $freshFull = $api->getFullInfo($peer);
+                                    $ctx['participants_count'] = (int) ($freshFull['full']['participants_count'] ?? 0);
+                                    $freshChat = is_array($freshFull['Chat'] ?? null) ? $freshFull['Chat'] : [];
+                                    if ($freshChat !== []) {
+                                        $ctx['is_broadcast'] = $type === 'channel'
+                                            || (!empty($freshChat['broadcast']) && empty($freshChat['megagroup']));
+                                    }
+                                } catch (Throwable $ignored) {
+                                    // Best-effort capacity diagnostic
+                                }
+                            }
+
+                            $chatParticipants = (int) ($ctx['participants_count'] ?? 0);
+                            $isBroadcastTarget = !empty($ctx['is_broadcast']);
+                            $isKnown200Cap = ($isBroadcastTarget || $type === 'chat') && $chatParticipants >= 200;
+
+                            error_log(sprintf(
+                                '[TelegramAdderBot:add_users_too_much] phone=%s target=%s type=%s broadcast=%d members=%d consecutive=%d',
+                                $activePhone,
+                                $target,
+                                $type,
+                                $isBroadcastTarget ? 1 : 0,
+                                $chatParticipants,
+                                $consecutiveUsersTooMuch
+                            ));
+
+                            if ($isKnown200Cap) {
+                                $failed++;
+                                $processed++;
+                                $ctx['active'] = false;
+                                $ctx['error'] = 'USERS_TOO_MUCH';
+                                $customStoppedDiagnostic = $isBroadcastTarget
+                                    ? sprintf('%s: Telegram caps direct invites to broadcast channels at 200 subscribers (current: %d). Use an invite link after 200 members.', $activePhone, $chatParticipants)
+                                    : sprintf('%s: Basic Telegram groups are capped at 200 members (current: %d). Upgrade the group to a supergroup to add more.', $activePhone, $chatParticipants);
+                                $stoppedReason = 'USERS_TOO_MUCH';
+                                $emitProgress(0, $activePhone);
+                                break 3;
+                            }
+
+                            if ($countActiveAccounts() > 1 && $retriedAccounts < $poolSize && $consecutiveUsersTooMuch < 2) {
+                                $ctx['active'] = false;
+                                $ctx['error'] = 'USERS_TOO_MUCH';
+                                $next = $findNextActiveIndex($accountIdx);
+                                if ($next !== null) {
+                                    $accountIdx = $next;
+                                    $addsSinceSwitch = 0;
+                                    $retriedAccounts++;
+                                    break;
+                                }
+                            }
+
+                            $failed++;
+                            $processed++;
+                            $emitProgress(0, $activePhone);
+
+                            if ($consecutiveUsersTooMuch >= 2) {
+                                $ctx['active'] = false;
+                                $ctx['error'] = 'USERS_TOO_MUCH';
+                                $customStoppedDiagnostic = sprintf(
+                                    '%s: Target chat or account hit Telegram member/invite limit (USERS_TOO_MUCH, members=%d).',
+                                    $activePhone,
+                                    $chatParticipants
+                                );
+                                $stoppedReason = 'USERS_TOO_MUCH';
+                                break 3;
+                            }
+
+                            break 2;
+                        }
+
                         if ($classified['is_account_fatal'] || ($classified['is_connection_error'] && !($e instanceof RPCErrorException))) {
                             $ctx['active'] = false;
                             $ctx['error'] = $rpc;
@@ -806,9 +908,10 @@ final class MadelineProtoBridge implements MtprotoClientInterface
             }
         }
 
-        $stoppedDiagnostic = ($stoppedReason !== null && $stoppedReason !== 'USER_STOPPED')
-            ? $this->buildStoppedDiagnostic($accountContexts)
-            : null;
+        $stoppedDiagnostic = $customStoppedDiagnostic;
+        if ($stoppedDiagnostic === null && $stoppedReason !== null && $stoppedReason !== 'USER_STOPPED') {
+            $stoppedDiagnostic = $this->buildStoppedDiagnostic($accountContexts);
+        }
 
         return [
             'added' => $added,

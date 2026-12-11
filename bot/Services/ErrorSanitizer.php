@@ -58,6 +58,12 @@ final class ErrorSanitizer
         if (str_contains($raw, 'PASSWORD_HASH_INVALID')) {
             return 'Incorrect 2FA password.';
         }
+        if (str_contains($raw, 'USER_CHANNELS_TOO_MUCH')) {
+            return 'Target user has already joined the maximum allowed number of channels or groups (USER_CHANNELS_TOO_MUCH).';
+        }
+        if (str_contains($raw, 'USERS_TOO_MUCH')) {
+            return 'Telegram rejected adding more members (USERS_TOO_MUCH): the target channel or group reached its direct-invite or participant limit (for example, Telegram caps direct channel invites and basic groups at 200 members).';
+        }
         if (str_contains($raw, 'CHAT_ADMIN_REQUIRED') || str_contains($raw, 'CHAT_ADMIN_INVITE_REQUIRED')) {
             return 'Admin permission is required to invite members in this group or channel.';
         }
@@ -98,5 +104,23 @@ final class ErrorSanitizer
         }
 
         return mb_substr($raw, 0, 220, 'UTF-8');
+    }
+
+    public static function explainRpcCode(string $code): string
+    {
+        $upper = strtoupper(trim($code));
+        if (str_contains($upper, 'USER_CHANNELS_TOO_MUCH')) {
+            return 'Target user joined too many channels/groups (USER_CHANNELS_TOO_MUCH).';
+        }
+        if (str_contains($upper, 'USERS_TOO_MUCH')) {
+            return 'Target channel/group hit Telegram direct-invite or member limit (USERS_TOO_MUCH — e.g. 200-member cap on channels/basic groups).';
+        }
+        if (str_contains($upper, 'PEER_FLOOD')) {
+            return 'Account temporarily limited by Telegram spam protection (PEER_FLOOD).';
+        }
+        if (str_contains($upper, 'CHAT_ADMIN_REQUIRED') || str_contains($upper, 'CHAT_ADMIN_INVITE_REQUIRED')) {
+            return 'Account lacks invite/admin permission in target chat (' . $upper . ').';
+        }
+        return $code;
     }
 }

@@ -177,6 +177,7 @@ final class PeerResolutionHelper
         $meta = self::extractMemberMetadata($rawRef);
         $uid = $meta['user_id'];
         $username = $meta['username'];
+        $originalHash = $meta['access_hash'];
 
         if (!$retriedLocalPeer && $uid !== null && $uid > 0) {
             $retriedLocalPeer = true;
@@ -185,7 +186,10 @@ final class PeerResolutionHelper
             }
             $localPeer = $this->resolveUserIdViaLocalPeer($api, $uid);
             if ($localPeer !== null) {
-                return $localPeer;
+                $newHash = is_array($localPeer) ? (string) ($localPeer['access_hash'] ?? '') : '';
+                if ($originalHash === '' || ($newHash !== '' && $newHash !== $originalHash)) {
+                    return $localPeer;
+                }
             }
         }
 

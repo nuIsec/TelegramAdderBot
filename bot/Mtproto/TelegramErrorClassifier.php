@@ -39,7 +39,8 @@ final class TelegramErrorClassifier
      *   is_peer_resolvable_retry: bool,
      *   is_hidden_members_error: bool,
      *   is_connection_error: bool,
-     *   is_contact_benign: bool
+     *   is_contact_benign: bool,
+     *   is_users_too_much: bool
      * }
      */
     public static function classifyThrowable(Throwable $e): array
@@ -62,7 +63,8 @@ final class TelegramErrorClassifier
      *   is_peer_resolvable_retry: bool,
      *   is_hidden_members_error: bool,
      *   is_connection_error: bool,
-     *   is_contact_benign: bool
+     *   is_contact_benign: bool,
+     *   is_users_too_much: bool
      * }
      */
     public static function classifyCode(string $codeOrMessage, ?string $preferredCode = null): array
@@ -142,6 +144,9 @@ final class TelegramErrorClassifier
             'CONTACT_ALREADY_EXISTS',
         ]);
 
+        $isUsersTooMuch = str_contains($upper, 'USERS_TOO_MUCH')
+            && !str_contains($upper, 'USER_CHANNELS_TOO_MUCH');
+
         $bucket = 'error';
         if (str_contains($upper, 'USER_ALREADY_PARTICIPANT')) {
             $bucket = 'already_in';
@@ -157,6 +162,8 @@ final class TelegramErrorClassifier
             $bucket = 'session_dead';
         } elseif ($isAccountFatal) {
             $bucket = 'account_limit';
+        } elseif ($isUsersTooMuch) {
+            $bucket = 'capacity_limit';
         } elseif ($isPeerRetry) {
             $bucket = 'peer_retry';
         } elseif ($isConnectionError && !self::containsAny($upper, ['INPUT_USER_DEACTIVATED', 'USERNAME_NOT_OCCUPIED'])) {
@@ -187,6 +194,7 @@ final class TelegramErrorClassifier
             'is_hidden_members_error' => $isHiddenMembers,
             'is_connection_error' => $isConnectionError,
             'is_contact_benign' => $isContactBenign,
+            'is_users_too_much' => $isUsersTooMuch,
         ];
     }
 
