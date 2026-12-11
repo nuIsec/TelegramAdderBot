@@ -13,6 +13,7 @@ use App\Services\ForceSubscribeService;
 use App\Services\SessionMonitorService;
 use App\Storage\AccountRepository;
 use App\Storage\BotStateRepository;
+use App\Storage\UserLogRepository;
 use App\Telegram\BotApiClient;
 use App\Telegram\InlineKeyboard;
 use Throwable;
@@ -40,6 +41,7 @@ final class UserFlowHandler
         private readonly CsvExportService $csvExport,
         private readonly BackgroundJobService $jobs,
         private readonly SessionMonitorService $monitor,
+        private readonly ?UserLogRepository $logs = null,
     ) {
     }
 
@@ -53,6 +55,9 @@ final class UserFlowHandler
             [
                 InlineKeyboard::button($this->translator->get('btn_extract_ids', $lang), 'menu:extract'),
                 InlineKeyboard::button($this->translator->get('btn_add_members', $lang), 'menu:add_members'),
+            ],
+            [
+                InlineKeyboard::button($this->translator->get('btn_logs', $lang), 'menu:logs'),
             ],
             [
                 InlineKeyboard::button($this->translator->get('btn_info', $lang), 'menu:info'),
@@ -177,6 +182,7 @@ final class UserFlowHandler
 
         $this->mtproto->logOutSession($sessionPath);
         $this->accounts->removeAccount($userId, $phone);
+        $this->logs?->record($userId, 'info', 'account_unlinked', "Unlinked & logged out account {$phone}", null, null, $phone);
 
         $escapedPhone = htmlspecialchars($phone, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
         $text = $this->translator->get('unlink_warning_countdown', $lang, [
@@ -230,6 +236,87 @@ final class UserFlowHandler
         ]);
 
         $this->sendOrEditScreen($chatId, $editMessageId, $text, $markup);
+    }
+
+    public function showUserLogs(
+        int $chatId,
+        int $userId,
+        string $lang,
+        int $page = 0,
+        ?int $editMessageId = null,
+        ?string $banner = null
+    ): void {
+        $pageSize = 8;
+        $total = $this->logs !== null ? $this->logs->countForUser($userId) : 0;
+
+        if ($total === 0) {
+            $text = $this->translator->get('logs_empty', $lang);
+            if ($banner !== null && $banner !== '') {
+                $text = $banner . "\n\n" . $text;
+            }
+            $markup = InlineKeyboard::make([
+                [
+                    InlineKeyboard::button($this->translator->get('btn_refresh_logs', $lang), 'logs:refresh:0'),
+                    InlineKeyboard::button($this->translator->get('btn_main_menu', $lang), 'menu:home'),
+                ],
+            ]);
+            $this->sendOrEditScreen($chatId, $editMessageId, $text, $markup);
+            return;
+        }
+
+        $totalPages = max(1, (int) ceil($total / $pageSize));
+        $safePage = max(0, min($page, $totalPages - 1));
+        $offset = $safePage * $pageSize;
+        $rows = $this->logs !== null ? $this->logs->listForUser($userId, $pageSize, $offset) : [];
+
+        $lines = [];
+        foreach ($rows as $entry) {
+            $badge = match ($entry['level']) {
+                'success' => '✅',
+                'warn' => '⚠️',
+                'error' => '❌',
+                default => 'ℹ️',
+            };
+            $ts = $entry['created_at'] > 0 ? gmdate('m-d H:i:s', $entry['created_at']) : '--';
+            $msg = trim(preg_replace('/\s+/', ' ', (string) $entry['message']) ?? (string) $entry['message']);
+            $msg = mb_substr($msg, 0, 140, 'UTF-8');
+            $lines[] = "{$badge} [{$ts}] {$msg}";
+        }
+
+        $text = $this->translator->get('logs_title', $lang, [
+            'total' => $total,
+            'page' => $safePage + 1,
+            'pages' => $totalPages,
+            'entries' => implode("\n", $lines),
+        ]);
+        if ($banner !== null && $banner !== '') {
+            $text = $banner . "\n\n" . $text;
+        }
+        if (mb_strlen($text, 'UTF-8') > 3900) {
+            $text = mb_substr($text, 0, 3897, 'UTF-8') . '...';
+        }
+
+        $kbRows = [];
+        $navRow = [];
+        if ($safePage > 0) {
+            $navRow[] = InlineKeyboard::button($this->translator->get('btn_prev_page', $lang), 'logs:page:' . ($safePage - 1));
+        }
+        if ($safePage + 1 < $totalPages) {
+            $navRow[] = InlineKeyboard::button($this->translator->get('btn_next_page', $lang), 'logs:page:' . ($safePage + 1));
+        }
+        if ($navRow !== []) {
+            $kbRows[] = $navRow;
+        }
+
+        $kbRows[] = [
+            InlineKeyboard::button($this->translator->get('btn_refresh_logs', $lang), 'logs:refresh:' . $safePage),
+            InlineKeyboard::button($this->translator->get('btn_clear_logs', $lang), 'logs:clear'),
+        ];
+        $kbRows[] = [
+            InlineKeyboard::button($this->translator->get('btn_main_menu', $lang), 'menu:home'),
+        ];
+
+        $this->sendOrEditScreen($chatId, $editMessageId, $text, InlineKeyboard::make($kbRows));
     }
 
     public function startAddAccount(int $chatId, int $userId, string $lang, ?int $editMessageId = null): void
@@ -351,6 +438,18 @@ final class UserFlowHandler
                 'stop' => 'stopped',
             };
             $ctrl = $this->state->setJobControlState($jobId, $userId, $nextState);
+            if ($ctrl !== null) {
+                $processed = (int) ($ctrl['processed'] ?? $ctrl['added'] ?? 0);
+                $added = (int) ($ctrl['added'] ?? 0);
+                $total = (int) ($ctrl['total'] ?? 0);
+                $this->logs?->record(
+                    $userId,
+                    $nextState === 'stopped' ? 'warn' : 'info',
+                    'add_' . $nextState,
+                    "Job {$nextState} by user ({$processed}/{$total}, added={$added})",
+                    $jobId
+                );
+            }
             if ($ctrl !== null && $messageId > 0) {
                 $processed = (int) ($ctrl['processed'] ?? $ctrl['added'] ?? 0);
                 $added = (int) ($ctrl['added'] ?? 0);
@@ -499,6 +598,22 @@ final class UserFlowHandler
 
         if ($data === 'menu:info') {
             $this->showInfo($chatId, $lang, $messageId);
+            return;
+        }
+
+        if ($data === 'menu:logs') {
+            $this->showUserLogs($chatId, $userId, $lang, 0, $messageId);
+            return;
+        }
+
+        if (preg_match('/^logs:(?:page|refresh):(\d+)$/', $data, $m)) {
+            $this->showUserLogs($chatId, $userId, $lang, (int) $m[1], $messageId);
+            return;
+        }
+
+        if ($data === 'logs:clear') {
+            $this->logs?->clearForUser($userId);
+            $this->showUserLogs($chatId, $userId, $lang, 0, $messageId, $this->translator->get('logs_cleared', $lang));
             return;
         }
 

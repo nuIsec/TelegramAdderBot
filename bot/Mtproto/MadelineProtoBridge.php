@@ -25,6 +25,7 @@ use Throwable;
  */
 final class MadelineProtoBridge implements MtprotoClientInterface
 {
+    public const CHUNK_SIZE = self::DEFAULT_CHUNK_SIZE;
     private const ROTATE_AFTER_ADDS = 5;
     private const MULTI_ACCOUNT_PER_ACCOUNT_CAP = 50;
 
@@ -398,7 +399,9 @@ final class MadelineProtoBridge implements MtprotoClientInterface
         array $memberRefs,
         int $delaySeconds,
         callable $onProgress,
-        ?callable $controlChecker = null
+        ?callable $controlChecker = null,
+        ?callable $onEvent = null,
+        int $chunkSize = self::CHUNK_SIZE
     ): array {
         $rawPool = is_array($sessionPaths)
             ? array_values(array_unique(array_filter($sessionPaths, static fn(mixed $p): bool => is_string($p) && $p !== '')))
@@ -416,6 +419,9 @@ final class MadelineProtoBridge implements MtprotoClientInterface
             $targets[] = $rawRef;
         }
 
+        $effectiveChunkSize = $chunkSize > 0 ? $chunkSize : self::CHUNK_SIZE;
+        $chunks = $targets !== [] ? array_chunk($targets, $effectiveChunkSize) : [];
+        $totalChunks = count($chunks);
         $total = count($targets);
         $processed = 0;
         $added = 0;
@@ -423,6 +429,9 @@ final class MadelineProtoBridge implements MtprotoClientInterface
         $privacyRestricted = 0;
         $flood = 0;
         $failed = 0;
+        $chunksCompleted = 0;
+        $currentChunkIndex = $totalChunks > 0 ? 1 : 0;
+        $currentChunkSize = $totalChunks > 0 ? count($chunks[0]) : 0;
         $stoppedReason = null;
         $loggedOutSessions = [];
 
@@ -447,6 +456,17 @@ final class MadelineProtoBridge implements MtprotoClientInterface
         }
         $poolSize = count($accountContexts);
 
+        $emitEvent = static function (string $eventType, array $payload = []) use ($onEvent): void {
+            if ($onEvent === null) {
+                return;
+            }
+            try {
+                $onEvent($eventType, $payload);
+            } catch (Throwable $ignored) {
+                // Never allow telemetry/log hooks to break active MTProto loops
+            }
+        };
+
         $emitProgress = static function (int $countdown, string $activePhone = '') use (
             $onProgress,
             &$processed,
@@ -456,21 +476,30 @@ final class MadelineProtoBridge implements MtprotoClientInterface
             &$alreadyIn,
             &$privacyRestricted,
             &$failed,
+            &$currentChunkIndex,
+            $totalChunks,
+            &$currentChunkSize,
             $delaySeconds
         ): void {
             $onProgress([
                 'processed' => $processed,
                 'added' => $added,
+                'already_in' => $alreadyIn,
+                'privacy_restricted' => $privacyRestricted,
+                'failed' => $failed,
                 'total' => $total,
                 'flood' => $flood,
                 'errors' => $failed + $alreadyIn + $privacyRestricted,
+                'chunk_index' => $currentChunkIndex,
+                'total_chunks' => $totalChunks,
+                'chunk_size' => $currentChunkSize,
                 'countdown' => $countdown,
                 'delay' => $delaySeconds,
                 'active_phone' => $activePhone,
             ]);
         };
 
-        $initContext = function (int $idx) use (&$accountContexts, $target, &$loggedOutSessions): bool {
+        $initContext = function (int $idx) use (&$accountContexts, $target, &$loggedOutSessions, $emitEvent): bool {
             $ctx = &$accountContexts[$idx];
             if (!$ctx['active']) {
                 return false;
@@ -521,6 +550,13 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                 $ctx['is_broadcast'] = $type === 'channel'
                     || (!empty($chatObj['broadcast']) && empty($chatObj['megagroup']));
                 $ctx['participants_count'] = (int) ($fullInfo['full']['participants_count'] ?? 0);
+
+                $emitEvent('target_inspected', [
+                    'phone' => $ctx['phone'],
+                    'type' => $type,
+                    'is_broadcast' => $ctx['is_broadcast'],
+                    'participants_count' => $ctx['participants_count'],
+                ]);
                 return true;
             } catch (Throwable $e) {
                 $classified = TelegramErrorClassifier::classifyThrowable($e);
@@ -529,6 +565,16 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                 $ctx['error'] = $errCode;
                 if ($classified['is_session_dead']) {
                     $loggedOutSessions[] = $ctx['session_path'];
+                    $emitEvent('session_dead', [
+                        'phone' => $ctx['phone'],
+                        'code' => $errCode,
+                    ]);
+                } else {
+                    $emitEvent('rpc_limit', [
+                        'phone' => $ctx['phone'],
+                        'code' => $errCode,
+                        'phase' => 'init',
+                    ]);
                 }
                 error_log(sprintf(
                     '[TelegramAdderBot:add_init_fail] phone=%s target=%s error=%s',
@@ -565,339 +611,444 @@ final class MadelineProtoBridge implements MtprotoClientInterface
         $addsSinceSwitch = 0;
         $consecutiveUsersTooMuch = 0;
         $customStoppedDiagnostic = null;
+        $globalIndex = -1;
 
-        foreach ($targets as $index => $rawRef) {
-            $resumeNotice = static fn(bool $isNowPaused) => $emitProgress(0, (string) ($accountContexts[$accountIdx]['phone'] ?? ''));
-            if ($this->waitWhilePaused($controlChecker, $resumeNotice) === 'stopped') {
+        foreach ($chunks as $chunkOffset => $chunkMembers) {
+            $currentChunkIndex = $chunkOffset + 1;
+            $currentChunkSize = count($chunkMembers);
+
+            $chunkPauseNotice = static fn(bool $isNowPaused) => $emitProgress(0, (string) ($accountContexts[$accountIdx]['phone'] ?? ''));
+            if ($this->waitWhilePaused($controlChecker, $chunkPauseNotice) === 'stopped') {
                 $stoppedReason = 'USER_STOPPED';
                 break;
             }
 
-            $rpcInvoked = false;
-            $retriedAccounts = 0;
-            $memberMeta = PeerResolutionHelper::extractMemberMetadata($rawRef);
+            $emitEvent('chunk_started', [
+                'chunk_index' => $currentChunkIndex,
+                'total_chunks' => $totalChunks,
+                'chunk_size' => $currentChunkSize,
+                'processed' => $processed,
+                'total' => $total,
+                'phone' => (string) ($accountContexts[$accountIdx]['phone'] ?? ''),
+            ]);
 
-            while (true) {
+            foreach ($chunkMembers as $rawRef) {
+                $globalIndex++;
+                $resumeNotice = static fn(bool $isNowPaused) => $emitProgress(0, (string) ($accountContexts[$accountIdx]['phone'] ?? ''));
                 if ($this->waitWhilePaused($controlChecker, $resumeNotice) === 'stopped') {
                     $stoppedReason = 'USER_STOPPED';
                     break 2;
                 }
 
-                if ($accountContexts[$accountIdx]['active'] === false || !$initContext($accountIdx)) {
-                    $next = $findNextActiveIndex($accountIdx);
-                    if ($next === null) {
-                        $stoppedReason = $this->pickBestStopReason($accountContexts);
-                        break 2;
-                    }
-                    $accountIdx = $next;
-                    $addsSinceSwitch = 0;
-                    continue;
-                }
-
-                $ctx = &$accountContexts[$accountIdx];
-                /** @var API $api */
-                $api = $ctx['api'];
-                $peer = $ctx['peer'];
-                $type = (string) $ctx['type'];
-                $chatId = (int) $ctx['chat_id'];
-                $activePhone = (string) $ctx['phone'];
-
-                $dialogsWarmed = (bool) $ctx['dialogs_warmed'];
-                $inputUser = $this->peerHelper->resolveInputUser($api, $rawRef, $dialogsWarmed);
-                $ctx['dialogs_warmed'] = $dialogsWarmed;
-
-                if ($inputUser === null) {
-                    $failed++;
-                    $processed++;
-                    error_log(sprintf(
-                        '[TelegramAdderBot:add_unresolved_user] phone=%s ref=%s',
-                        $activePhone,
-                        json_encode($rawRef, JSON_UNESCAPED_SLASHES) ?: ''
-                    ));
-                    $emitProgress(0, $activePhone);
-                    break;
-                }
-
-                $retriedLocalPeer = false;
-                $retriedWithUsername = false;
-                $attempt = 0;
+                $rpcInvoked = false;
+                $retriedAccounts = 0;
+                $memberMeta = PeerResolutionHelper::extractMemberMetadata($rawRef);
 
                 while (true) {
-                    $innerResumeNotice = static fn(bool $isNowPaused) => $emitProgress(0, $activePhone);
-                    if ($this->waitWhilePaused($controlChecker, $innerResumeNotice) === 'stopped') {
+                    if ($this->waitWhilePaused($controlChecker, $resumeNotice) === 'stopped') {
                         $stoppedReason = 'USER_STOPPED';
                         break 3;
                     }
 
-                    $attempt++;
-                    $rpcInvoked = true;
-                    try {
-                        $pipelineResult = $this->contactPipeline->execute(
-                            $api,
-                            $peer,
-                            $type,
-                            $chatId,
-                            $inputUser,
-                            $memberMeta,
-                            $activePhone
-                        );
-
-                        $consecutiveUsersTooMuch = 0;
-
-                        if ($pipelineResult['outcome'] === 'privacy_restricted') {
-                            $privacyRestricted++;
-                            $processed++;
-                            $emitProgress(0, $activePhone);
-                            break 2;
-                        }
-
-                        $added++;
-                        $processed++;
-                        $ctx['added_count']++;
-                        $addsSinceSwitch++;
-                        $emitProgress(0, $activePhone);
-
-                        $activeCount = $countActiveAccounts();
-                        if ($activeCount > 1) {
-                            if ($ctx['added_count'] >= self::MULTI_ACCOUNT_PER_ACCOUNT_CAP) {
-                                $ctx['active'] = false;
-                                $ctx['error'] = 'CAP_' . self::MULTI_ACCOUNT_PER_ACCOUNT_CAP;
-                                $next = $findNextActiveIndex($accountIdx);
-                                if ($next !== null) {
-                                    $accountIdx = $next;
-                                    $addsSinceSwitch = 0;
-                                }
-                            } elseif ($addsSinceSwitch >= self::ROTATE_AFTER_ADDS) {
-                                $next = $findNextActiveIndex($accountIdx);
-                                if ($next !== null && $next !== $accountIdx) {
-                                    $accountIdx = $next;
-                                    $addsSinceSwitch = 0;
-                                }
-                            }
-                        }
-
-                        break 2;
-                    } catch (Throwable $e) {
-                        $classified = TelegramErrorClassifier::classifyThrowable($e);
-                        $rpc = $classified['code'];
-                        $bucket = $classified['bucket'];
-
-                        if ($bucket === 'already_in') {
-                            $consecutiveUsersTooMuch = 0;
-                            $alreadyIn++;
-                            $processed++;
-                            $emitProgress(0, $activePhone);
-                            break 2;
-                        }
-
-                        if ($bucket === 'privacy_restricted') {
-                            $consecutiveUsersTooMuch = 0;
-                            $privacyRestricted++;
-                            $processed++;
-                            $emitProgress(0, $activePhone);
-                            break 2;
-                        }
-
-                        if (str_contains(strtoupper($rpc), 'PEER_FLOOD')) {
-                            $flood++;
-                            $ctx['active'] = false;
-                            $ctx['error'] = 'PEER_FLOOD';
-                            error_log(sprintf('[TelegramAdderBot:add_peer_flood] phone=%s target=%s', $activePhone, $target));
-                            $emitProgress(0, $activePhone);
-
-                            $next = $findNextActiveIndex($accountIdx);
-                            if ($next !== null && $retriedAccounts < $poolSize) {
-                                $accountIdx = $next;
-                                $addsSinceSwitch = 0;
-                                $retriedAccounts++;
-                                break; // Retry same target on next account
-                            }
-
-                            $stoppedReason = 'PEER_FLOOD';
+                    if ($accountContexts[$accountIdx]['active'] === false || !$initContext($accountIdx)) {
+                        $next = $findNextActiveIndex($accountIdx);
+                        if ($next === null) {
+                            $stoppedReason = $this->pickBestStopReason($accountContexts);
                             break 3;
                         }
+                        $accountIdx = $next;
+                        $addsSinceSwitch = 0;
+                        continue;
+                    }
 
-                        $wait = $classified['flood_wait_seconds'];
-                        if ($wait > 0 || str_contains(strtoupper($rpc), 'FLOOD_WAIT')) {
-                            $wait = max(1, $wait);
-                            $flood++;
+                    $ctx = &$accountContexts[$accountIdx];
+                    /** @var API $api */
+                    $api = $ctx['api'];
+                    $peer = $ctx['peer'];
+                    $type = (string) $ctx['type'];
+                    $chatId = (int) $ctx['chat_id'];
+                    $activePhone = (string) $ctx['phone'];
+
+                    $dialogsWarmed = (bool) $ctx['dialogs_warmed'];
+                    $inputUser = $this->peerHelper->resolveInputUser($api, $rawRef, $dialogsWarmed);
+                    $ctx['dialogs_warmed'] = $dialogsWarmed;
+
+                    if ($inputUser === null) {
+                        $failed++;
+                        $processed++;
+                        error_log(sprintf(
+                            '[TelegramAdderBot:add_unresolved_user] phone=%s ref=%s',
+                            $activePhone,
+                            json_encode($rawRef, JSON_UNESCAPED_SLASHES) ?: ''
+                        ));
+                        $emitProgress(0, $activePhone);
+                        break;
+                    }
+
+                    $retriedLocalPeer = false;
+                    $retriedWithUsername = false;
+                    $attempt = 0;
+
+                    while (true) {
+                        $innerResumeNotice = static fn(bool $isNowPaused) => $emitProgress(0, $activePhone);
+                        if ($this->waitWhilePaused($controlChecker, $innerResumeNotice) === 'stopped') {
+                            $stoppedReason = 'USER_STOPPED';
+                            break 4;
+                        }
+
+                        $attempt++;
+                        $rpcInvoked = true;
+                        try {
+                            $pipelineResult = $this->contactPipeline->execute(
+                                $api,
+                                $peer,
+                                $type,
+                                $chatId,
+                                $inputUser,
+                                $memberMeta,
+                                $activePhone
+                            );
+
+                            $consecutiveUsersTooMuch = 0;
+
+                            if ($pipelineResult['outcome'] === 'privacy_restricted') {
+                                $privacyRestricted++;
+                                $processed++;
+                                $emitProgress(0, $activePhone);
+                                break 2;
+                            }
+
+                            $added++;
+                            $processed++;
+                            $ctx['added_count']++;
+                            $addsSinceSwitch++;
                             $emitProgress(0, $activePhone);
 
-                            if ($countActiveAccounts() > 1 && $wait > 3 && $retriedAccounts < $poolSize) {
+                            $activeCount = $countActiveAccounts();
+                            if ($activeCount > 1) {
+                                if ($ctx['added_count'] >= self::MULTI_ACCOUNT_PER_ACCOUNT_CAP) {
+                                    $ctx['active'] = false;
+                                    $ctx['error'] = 'CAP_' . self::MULTI_ACCOUNT_PER_ACCOUNT_CAP;
+                                    $next = $findNextActiveIndex($accountIdx);
+                                    if ($next !== null) {
+                                        $accountIdx = $next;
+                                        $addsSinceSwitch = 0;
+                                        $emitEvent('account_rotated', [
+                                            'from_phone' => $activePhone,
+                                            'to_phone' => (string) ($accountContexts[$accountIdx]['phone'] ?? ''),
+                                            'reason' => 'CAP_' . self::MULTI_ACCOUNT_PER_ACCOUNT_CAP,
+                                        ]);
+                                    }
+                                } elseif ($addsSinceSwitch >= self::ROTATE_AFTER_ADDS) {
+                                    $next = $findNextActiveIndex($accountIdx);
+                                    if ($next !== null && $next !== $accountIdx) {
+                                        $accountIdx = $next;
+                                        $addsSinceSwitch = 0;
+                                        $emitEvent('account_rotated', [
+                                            'from_phone' => $activePhone,
+                                            'to_phone' => (string) ($accountContexts[$accountIdx]['phone'] ?? ''),
+                                            'reason' => 'BATCH_ROTATION',
+                                        ]);
+                                    }
+                                }
+                            }
+
+                            break 2;
+                        } catch (Throwable $e) {
+                            $classified = TelegramErrorClassifier::classifyThrowable($e);
+                            $rpc = $classified['code'];
+                            $bucket = $classified['bucket'];
+
+                            if ($bucket === 'already_in') {
+                                $consecutiveUsersTooMuch = 0;
+                                $alreadyIn++;
+                                $processed++;
+                                $emitProgress(0, $activePhone);
+                                break 2;
+                            }
+
+                            if ($bucket === 'privacy_restricted') {
+                                $consecutiveUsersTooMuch = 0;
+                                $privacyRestricted++;
+                                $processed++;
+                                $emitProgress(0, $activePhone);
+                                break 2;
+                            }
+
+                            if (str_contains(strtoupper($rpc), 'PEER_FLOOD')) {
+                                $flood++;
+                                $ctx['active'] = false;
+                                $ctx['error'] = 'PEER_FLOOD';
+                                error_log(sprintf('[TelegramAdderBot:add_peer_flood] phone=%s target=%s', $activePhone, $target));
+                                $emitEvent('rpc_limit', [
+                                    'phone' => $activePhone,
+                                    'code' => 'PEER_FLOOD',
+                                    'phase' => 'invite',
+                                ]);
+                                $emitProgress(0, $activePhone);
+
+                                $next = $findNextActiveIndex($accountIdx);
+                                if ($next !== null && $retriedAccounts < $poolSize) {
+                                    $accountIdx = $next;
+                                    $addsSinceSwitch = 0;
+                                    $retriedAccounts++;
+                                    $emitEvent('account_rotated', [
+                                        'from_phone' => $activePhone,
+                                        'to_phone' => (string) ($accountContexts[$accountIdx]['phone'] ?? ''),
+                                        'reason' => 'PEER_FLOOD',
+                                    ]);
+                                    break; // Retry same target on next account
+                                }
+
+                                $stoppedReason = 'PEER_FLOOD';
+                                break 4;
+                            }
+
+                            $wait = $classified['flood_wait_seconds'];
+                            if ($wait > 0 || str_contains(strtoupper($rpc), 'FLOOD_WAIT')) {
+                                $wait = max(1, $wait);
+                                $flood++;
+                                $emitEvent('rpc_limit', [
+                                    'phone' => $activePhone,
+                                    'code' => 'FLOOD_WAIT_' . $wait,
+                                    'phase' => 'invite',
+                                ]);
+                                $emitProgress(0, $activePhone);
+
+                                if ($countActiveAccounts() > 1 && $wait > 3 && $retriedAccounts < $poolSize) {
+                                    $ctx['active'] = false;
+                                    $ctx['error'] = 'FLOOD_WAIT_' . $wait;
+                                    $next = $findNextActiveIndex($accountIdx);
+                                    if ($next !== null) {
+                                        $accountIdx = $next;
+                                        $addsSinceSwitch = 0;
+                                        $retriedAccounts++;
+                                        $emitEvent('account_rotated', [
+                                            'from_phone' => $activePhone,
+                                            'to_phone' => (string) ($accountContexts[$accountIdx]['phone'] ?? ''),
+                                            'reason' => 'FLOOD_WAIT_' . $wait,
+                                        ]);
+                                        break;
+                                    }
+                                }
+
+                                if ($wait <= 45 && $attempt === 1) {
+                                    $waitStatus = $this->waitSecondsWithCountdown(
+                                        $wait + 1,
+                                        $controlChecker,
+                                        static fn(int $sec) => $emitProgress($sec, $activePhone)
+                                    );
+                                    if ($waitStatus === 'stopped') {
+                                        $stoppedReason = 'USER_STOPPED';
+                                        break 4;
+                                    }
+                                    continue;
+                                }
+
                                 $ctx['active'] = false;
                                 $ctx['error'] = 'FLOOD_WAIT_' . $wait;
-                                $next = $findNextActiveIndex($accountIdx);
-                                if ($next !== null) {
-                                    $accountIdx = $next;
-                                    $addsSinceSwitch = 0;
-                                    $retriedAccounts++;
-                                    break;
-                                }
+                                $stoppedReason = 'FLOOD_WAIT_' . $wait;
+                                break 4;
                             }
 
-                            if ($wait <= 45 && $attempt === 1) {
-                                $waitStatus = $this->waitSecondsWithCountdown(
-                                    $wait + 1,
-                                    $controlChecker,
-                                    static fn(int $sec) => $emitProgress($sec, $activePhone)
+                            if ($classified['is_peer_resolvable_retry']) {
+                                $dialogsFlag = (bool) $ctx['dialogs_warmed'];
+                                $rescued = $this->peerHelper->rescuePeerAfterInvalidError(
+                                    $api,
+                                    $rawRef,
+                                    $dialogsFlag,
+                                    $retriedLocalPeer,
+                                    $retriedWithUsername
                                 );
-                                if ($waitStatus === 'stopped') {
-                                    $stoppedReason = 'USER_STOPPED';
-                                    break 3;
+                                $ctx['dialogs_warmed'] = $dialogsFlag;
+                                if ($rescued !== null) {
+                                    $inputUser = $rescued;
+                                    continue;
                                 }
-                                continue;
                             }
 
-                            $ctx['active'] = false;
-                            $ctx['error'] = 'FLOOD_WAIT_' . $wait;
-                            $stoppedReason = 'FLOOD_WAIT_' . $wait;
-                            break 3;
-                        }
+                            if ($classified['is_users_too_much']) {
+                                $consecutiveUsersTooMuch++;
 
-                        if ($classified['is_peer_resolvable_retry']) {
-                            $dialogsFlag = (bool) $ctx['dialogs_warmed'];
-                            $rescued = $this->peerHelper->rescuePeerAfterInvalidError(
-                                $api,
-                                $rawRef,
-                                $dialogsFlag,
-                                $retriedLocalPeer,
-                                $retriedWithUsername
-                            );
-                            $ctx['dialogs_warmed'] = $dialogsFlag;
-                            if ($rescued !== null) {
-                                $inputUser = $rescued;
-                                continue;
-                            }
-                        }
-
-                        if ($classified['is_users_too_much']) {
-                            $consecutiveUsersTooMuch++;
-
-                            if ((int) ($ctx['participants_count'] ?? 0) === 0) {
-                                try {
-                                    $freshFull = $api->getFullInfo($peer);
-                                    $ctx['participants_count'] = (int) ($freshFull['full']['participants_count'] ?? 0);
-                                    $freshChat = is_array($freshFull['Chat'] ?? null) ? $freshFull['Chat'] : [];
-                                    if ($freshChat !== []) {
-                                        $ctx['is_broadcast'] = $type === 'channel'
-                                            || (!empty($freshChat['broadcast']) && empty($freshChat['megagroup']));
+                                if ((int) ($ctx['participants_count'] ?? 0) === 0) {
+                                    try {
+                                        $freshFull = $api->getFullInfo($peer);
+                                        $ctx['participants_count'] = (int) ($freshFull['full']['participants_count'] ?? 0);
+                                        $freshChat = is_array($freshFull['Chat'] ?? null) ? $freshFull['Chat'] : [];
+                                        if ($freshChat !== []) {
+                                            $ctx['is_broadcast'] = $type === 'channel'
+                                                || (!empty($freshChat['broadcast']) && empty($freshChat['megagroup']));
+                                        }
+                                    } catch (Throwable $ignored) {
+                                        // Best-effort capacity diagnostic
                                     }
-                                } catch (Throwable $ignored) {
-                                    // Best-effort capacity diagnostic
                                 }
-                            }
 
-                            $chatParticipants = (int) ($ctx['participants_count'] ?? 0);
-                            $isBroadcastTarget = !empty($ctx['is_broadcast']);
-                            $isKnown200Cap = ($isBroadcastTarget || $type === 'chat') && $chatParticipants >= 200;
+                                $chatParticipants = (int) ($ctx['participants_count'] ?? 0);
+                                $isBroadcastTarget = !empty($ctx['is_broadcast']);
+                                $isKnown200Cap = ($isBroadcastTarget || $type === 'chat') && $chatParticipants >= 200;
 
-                            error_log(sprintf(
-                                '[TelegramAdderBot:add_users_too_much] phone=%s target=%s type=%s broadcast=%d members=%d consecutive=%d',
-                                $activePhone,
-                                $target,
-                                $type,
-                                $isBroadcastTarget ? 1 : 0,
-                                $chatParticipants,
-                                $consecutiveUsersTooMuch
-                            ));
+                                error_log(sprintf(
+                                    '[TelegramAdderBot:add_users_too_much] phone=%s target=%s type=%s broadcast=%d members=%d consecutive=%d',
+                                    $activePhone,
+                                    $target,
+                                    $type,
+                                    $isBroadcastTarget ? 1 : 0,
+                                    $chatParticipants,
+                                    $consecutiveUsersTooMuch
+                                ));
+                                $emitEvent('rpc_limit', [
+                                    'phone' => $activePhone,
+                                    'code' => 'USERS_TOO_MUCH',
+                                    'type' => $type,
+                                    'is_broadcast' => $isBroadcastTarget,
+                                    'participants_count' => $chatParticipants,
+                                ]);
 
-                            if ($isKnown200Cap) {
+                                if ($isKnown200Cap) {
+                                    $failed++;
+                                    $processed++;
+                                    $ctx['active'] = false;
+                                    $ctx['error'] = 'USERS_TOO_MUCH';
+                                    $customStoppedDiagnostic = $isBroadcastTarget
+                                        ? sprintf('%s: Telegram caps direct invites to broadcast channels at 200 subscribers (current: %d). Use an invite link after 200 members.', $activePhone, $chatParticipants)
+                                        : sprintf('%s: Basic Telegram groups are capped at 200 members (current: %d). Upgrade the group to a supergroup to add more.', $activePhone, $chatParticipants);
+                                    $stoppedReason = 'USERS_TOO_MUCH';
+                                    $emitProgress(0, $activePhone);
+                                    break 4;
+                                }
+
+                                if ($countActiveAccounts() > 1 && $retriedAccounts < $poolSize && $consecutiveUsersTooMuch < 2) {
+                                    $ctx['active'] = false;
+                                    $ctx['error'] = 'USERS_TOO_MUCH';
+                                    $next = $findNextActiveIndex($accountIdx);
+                                    if ($next !== null) {
+                                        $accountIdx = $next;
+                                        $addsSinceSwitch = 0;
+                                        $retriedAccounts++;
+                                        $emitEvent('account_rotated', [
+                                            'from_phone' => $activePhone,
+                                            'to_phone' => (string) ($accountContexts[$accountIdx]['phone'] ?? ''),
+                                            'reason' => 'USERS_TOO_MUCH',
+                                        ]);
+                                        break;
+                                    }
+                                }
+
                                 $failed++;
                                 $processed++;
-                                $ctx['active'] = false;
-                                $ctx['error'] = 'USERS_TOO_MUCH';
-                                $customStoppedDiagnostic = $isBroadcastTarget
-                                    ? sprintf('%s: Telegram caps direct invites to broadcast channels at 200 subscribers (current: %d). Use an invite link after 200 members.', $activePhone, $chatParticipants)
-                                    : sprintf('%s: Basic Telegram groups are capped at 200 members (current: %d). Upgrade the group to a supergroup to add more.', $activePhone, $chatParticipants);
-                                $stoppedReason = 'USERS_TOO_MUCH';
                                 $emitProgress(0, $activePhone);
-                                break 3;
+
+                                if ($consecutiveUsersTooMuch >= 2) {
+                                    $ctx['active'] = false;
+                                    $ctx['error'] = 'USERS_TOO_MUCH';
+                                    $customStoppedDiagnostic = sprintf(
+                                        '%s: Target chat or account hit Telegram member/invite limit (USERS_TOO_MUCH, members=%d).',
+                                        $activePhone,
+                                        $chatParticipants
+                                    );
+                                    $stoppedReason = 'USERS_TOO_MUCH';
+                                    break 4;
+                                }
+
+                                break 2;
                             }
 
-                            if ($countActiveAccounts() > 1 && $retriedAccounts < $poolSize && $consecutiveUsersTooMuch < 2) {
+                            if ($classified['is_account_fatal'] || ($classified['is_connection_error'] && !($e instanceof RPCErrorException))) {
                                 $ctx['active'] = false;
-                                $ctx['error'] = 'USERS_TOO_MUCH';
+                                $ctx['error'] = $rpc;
+                                if ($classified['is_session_dead']) {
+                                    $loggedOutSessions[] = $ctx['session_path'];
+                                    $emitEvent('session_dead', [
+                                        'phone' => $activePhone,
+                                        'code' => $rpc,
+                                    ]);
+                                } else {
+                                    $emitEvent('rpc_limit', [
+                                        'phone' => $activePhone,
+                                        'code' => $rpc,
+                                        'phase' => 'invite',
+                                    ]);
+                                }
+                                error_log(sprintf(
+                                    '[TelegramAdderBot:add_account_failover] phone=%s target=%s err=%s',
+                                    $activePhone,
+                                    $target,
+                                    $rpc
+                                ));
+
                                 $next = $findNextActiveIndex($accountIdx);
-                                if ($next !== null) {
+                                if ($next !== null && $retriedAccounts < $poolSize) {
                                     $accountIdx = $next;
                                     $addsSinceSwitch = 0;
                                     $retriedAccounts++;
+                                    $emitEvent('account_rotated', [
+                                        'from_phone' => $activePhone,
+                                        'to_phone' => (string) ($accountContexts[$accountIdx]['phone'] ?? ''),
+                                        'reason' => $rpc,
+                                    ]);
                                     break;
                                 }
+
+                                if (!$e instanceof RPCErrorException && $bucket === 'transient_retry') {
+                                    $failed++;
+                                    $processed++;
+                                }
+                                $stoppedReason = $rpc;
+                                break 4;
                             }
 
                             $failed++;
                             $processed++;
+                            error_log(sprintf('[TelegramAdderBot:add_rpc_skip] phone=%s err=%s', $activePhone, $rpc));
                             $emitProgress(0, $activePhone);
-
-                            if ($consecutiveUsersTooMuch >= 2) {
-                                $ctx['active'] = false;
-                                $ctx['error'] = 'USERS_TOO_MUCH';
-                                $customStoppedDiagnostic = sprintf(
-                                    '%s: Target chat or account hit Telegram member/invite limit (USERS_TOO_MUCH, members=%d).',
-                                    $activePhone,
-                                    $chatParticipants
-                                );
-                                $stoppedReason = 'USERS_TOO_MUCH';
-                                break 3;
-                            }
-
                             break 2;
                         }
+                    }
+                }
 
-                        if ($classified['is_account_fatal'] || ($classified['is_connection_error'] && !($e instanceof RPCErrorException))) {
-                            $ctx['active'] = false;
-                            $ctx['error'] = $rpc;
-                            if ($classified['is_session_dead']) {
-                                $loggedOutSessions[] = $ctx['session_path'];
-                            }
-                            error_log(sprintf(
-                                '[TelegramAdderBot:add_account_failover] phone=%s target=%s err=%s',
-                                $activePhone,
-                                $target,
-                                $rpc
-                            ));
+                if ($stoppedReason !== null) {
+                    break 2;
+                }
 
-                            $next = $findNextActiveIndex($accountIdx);
-                            if ($next !== null && $retriedAccounts < $poolSize) {
-                                $accountIdx = $next;
-                                $addsSinceSwitch = 0;
-                                $retriedAccounts++;
-                                break;
-                            }
-
-                            if (!$e instanceof RPCErrorException && $bucket === 'transient_retry') {
-                                $failed++;
-                                $processed++;
-                            }
-                            $stoppedReason = $rpc;
-                            break 3;
-                        }
-
-                        $failed++;
-                        $processed++;
-                        error_log(sprintf('[TelegramAdderBot:add_rpc_skip] phone=%s err=%s', $activePhone, $rpc));
-                        $emitProgress(0, $activePhone);
+                if ($rpcInvoked && ($globalIndex + 1) < $total && $delaySeconds > 0) {
+                    $activePhone = (string) ($accountContexts[$accountIdx]['phone'] ?? '');
+                    $delayStatus = $this->waitSecondsWithCountdown(
+                        $delaySeconds,
+                        $controlChecker,
+                        static fn(int $sec) => $emitProgress($sec, $activePhone)
+                    );
+                    if ($delayStatus === 'stopped') {
+                        $stoppedReason = 'USER_STOPPED';
                         break 2;
                     }
                 }
             }
 
-            if ($stoppedReason !== null) {
-                break;
+            $chunksCompleted = $currentChunkIndex;
+            foreach ($accountContexts as $ctxItem) {
+                if ($ctxItem['api'] instanceof API) {
+                    $this->syncSession($ctxItem['session_path']);
+                }
             }
 
-            if ($rpcInvoked && $index + 1 < $total && $delaySeconds > 0) {
-                $activePhone = (string) ($accountContexts[$accountIdx]['phone'] ?? '');
-                $delayStatus = $this->waitSecondsWithCountdown(
-                    $delaySeconds,
-                    $controlChecker,
-                    static fn(int $sec) => $emitProgress($sec, $activePhone)
-                );
-                if ($delayStatus === 'stopped') {
-                    $stoppedReason = 'USER_STOPPED';
-                    break;
-                }
+            $emitEvent('chunk_completed', [
+                'chunk_index' => $currentChunkIndex,
+                'total_chunks' => $totalChunks,
+                'chunk_size' => $currentChunkSize,
+                'processed' => $processed,
+                'total' => $total,
+                'added' => $added,
+                'already_in' => $alreadyIn,
+                'privacy_restricted' => $privacyRestricted,
+                'flood' => $flood,
+                'failed' => $failed,
+                'phone' => (string) ($accountContexts[$accountIdx]['phone'] ?? ''),
+            ]);
+
+            if ($this->waitWhilePaused($controlChecker, $chunkPauseNotice) === 'stopped') {
+                $stoppedReason = 'USER_STOPPED';
+                break;
             }
         }
 
@@ -919,6 +1070,9 @@ final class MadelineProtoBridge implements MtprotoClientInterface
             'privacy_restricted' => $privacyRestricted,
             'flood' => $flood,
             'failed' => $failed,
+            'chunks_completed' => $chunksCompleted,
+            'total_chunks' => $totalChunks,
+            'chunk_size' => $effectiveChunkSize,
             'stopped_reason' => $stoppedReason,
             'stopped_diagnostic' => $stoppedDiagnostic,
             'logged_out_sessions' => array_values(array_unique($loggedOutSessions)),

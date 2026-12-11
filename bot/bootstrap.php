@@ -18,6 +18,7 @@ use App\Services\ForceSubscribeService;
 use App\Services\SessionMonitorService;
 use App\Storage\AccountRepository;
 use App\Storage\BotStateRepository;
+use App\Storage\UserLogRepository;
 use App\Telegram\BotApiClient;
 
 $baseDir = dirname(__DIR__);
@@ -52,6 +53,7 @@ EnvLoader::load($baseDir . DIRECTORY_SEPARATOR . '.env');
  *   api: BotApiClient,
  *   state: BotStateRepository,
  *   accounts: AccountRepository,
+ *   logs: UserLogRepository,
  *   translator: Translator,
  *   mtproto: MadelineProtoBridge,
  *   forceSub: ForceSubscribeService,
@@ -74,12 +76,13 @@ function createBotContainer(string $baseDir): array
     $api = new BotApiClient($config->botToken);
     $state = new BotStateRepository($config, $db, $crypto);
     $accounts = new AccountRepository($config, $db, $crypto);
+    $logs = new UserLogRepository($db, $crypto);
     $translator = new Translator();
     $mtproto = new MadelineProtoBridge($config, $accounts);
     $forceSub = new ForceSubscribeService($api, $state);
     $csvExport = new CsvExportService($config, $api);
-    $monitor = new SessionMonitorService($config, $accounts, $state, $api, $translator, $mtproto);
-    $jobs = new BackgroundJobService($config, $state, $api, $translator, $mtproto, $csvExport, $accounts, $monitor);
+    $monitor = new SessionMonitorService($config, $accounts, $state, $api, $translator, $mtproto, $logs);
+    $jobs = new BackgroundJobService($config, $state, $api, $translator, $mtproto, $csvExport, $accounts, $monitor, $logs);
     $userFlow = new UserFlowHandler(
         $config,
         $api,
@@ -91,6 +94,7 @@ function createBotContainer(string $baseDir): array
         $csvExport,
         $jobs,
         $monitor,
+        $logs,
     );
     $adminFlow = new AdminFlowHandler(
         $config,
@@ -117,6 +121,7 @@ function createBotContainer(string $baseDir): array
         'api' => $api,
         'state' => $state,
         'accounts' => $accounts,
+        'logs' => $logs,
         'translator' => $translator,
         'mtproto' => $mtproto,
         'forceSub' => $forceSub,

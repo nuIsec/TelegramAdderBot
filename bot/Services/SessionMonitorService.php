@@ -10,6 +10,7 @@ use App\Mtproto\MtprotoClientInterface;
 use App\Mtproto\TelegramErrorClassifier;
 use App\Storage\AccountRepository;
 use App\Storage\BotStateRepository;
+use App\Storage\UserLogRepository;
 use App\Telegram\BotApiClient;
 use App\Telegram\InlineKeyboard;
 use Throwable;
@@ -30,6 +31,7 @@ final class SessionMonitorService
         private readonly BotApiClient $api,
         private readonly Translator $translator,
         private readonly MtprotoClientInterface $mtproto,
+        private readonly ?UserLogRepository $logs = null,
     ) {
     }
 
@@ -133,6 +135,15 @@ final class SessionMonitorService
 
             $notifiedDisconnected = false;
             if ($notifyOnLogout && $prevStatus !== 'disconnected' && $prevStatus !== 'logged_out') {
+                $this->logs?->record(
+                    $userId,
+                    'warn',
+                    'session_disconnected',
+                    "Session disconnected for {$phone}: {$sanitizedError}",
+                    null,
+                    null,
+                    $phone
+                );
                 $this->sendDisconnectedNotification($userId, $phone, $sanitizedError, $lang);
                 $notifiedDisconnected = true;
             }
@@ -216,6 +227,15 @@ final class SessionMonitorService
         if ($notifyOnLogout) {
             $shouldSend = $this->accounts->claimLogoutNotification($userId, $phone, $checkedAt);
             if ($shouldSend) {
+                $this->logs?->record(
+                    $userId,
+                    'error',
+                    'session_logged_out',
+                    "Account {$phone} was logged out of its Telegram session.",
+                    null,
+                    null,
+                    $phone
+                );
                 $this->sendLogoutNotification($userId, $phone, $lang);
                 return true;
             }

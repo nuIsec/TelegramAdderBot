@@ -17,10 +17,15 @@ return [
         'btn_add_extracted' => '👥 Add Extracted (:count)',
         'btn_use_last_extracted' => '🆔 Use Last Extracted (:count)',
         'btn_info' => 'ℹ️ Info',
+        'btn_logs' => '📋 Logs',
         'btn_lang' => '🌐 Language',
         'btn_admin' => '🛠️ Admin Panel',
         'btn_back' => '⬅️ Back',
         'btn_next' => '➡️ Next',
+        'btn_prev_page' => '⬅️ Prev',
+        'btn_next_page' => '➡️ Next Page',
+        'btn_refresh_logs' => '🔄 Refresh',
+        'btn_clear_logs' => '🗑️ Clear Logs',
         'btn_confirm' => '✅ Confirm',
         'btn_cancel' => '❌ Cancel',
         'btn_pause' => '⏸️ Pause',
@@ -28,6 +33,9 @@ return [
         'btn_stop' => '⏹️ Stop',
         'btn_main_menu' => '🏠 Main Menu',
         'btn_check_sub' => '🔄 Check Subscription',
+        'logs_title' => "📋 Your Personal Activity Logs\n🔒 Strictly isolated to your account (Total: :total | Page :page/:pages)\n\n:entries",
+        'logs_empty' => "📋 Your Personal Activity Logs\n\nNo logs recorded for your account yet.",
+        'logs_cleared' => '🗑️ Your personal logs have been cleared.',
         'operation_cancelled' => '❌ Operation cancelled.',
         'maintenance_active' => '🚧 The bot is currently under maintenance. Please try again later.',
 
@@ -121,6 +129,7 @@ return [
             . "/accounts — Scan & verify registered sessions\n"
             . "/extract — Extract IDs & access_hash to ids.csv\n"
             . "/addmembers — Add members to a target group/channel\n"
+            . "/logs — View your personal activity logs\n"
             . "/info — Guide & commands\n"
             . "/lang — Switch language (en, ar, es, ru, zh)\n"
             . "/admin — Admin Panel (ADMIN_IDS only)\n"
@@ -170,10 +179,15 @@ return [
         'btn_add_extracted' => '👥 إضافة المستخرجين (:count)',
         'btn_use_last_extracted' => '🆔 استخدام آخر استخراج (:count)',
         'btn_info' => 'ℹ️ معلومات',
+        'btn_logs' => '📋 السجلات',
         'btn_lang' => '🌐 اللغة',
         'btn_admin' => '🛠️ لوحة الإدارة',
         'btn_back' => '⬅️ رجوع',
         'btn_next' => '➡️ التالي',
+        'btn_prev_page' => '⬅️ السابق',
+        'btn_next_page' => '➡️ التالي',
+        'btn_refresh_logs' => '🔄 تحديث',
+        'btn_clear_logs' => '🗑️ مسح السجلات',
         'btn_confirm' => '✅ تأكيد',
         'btn_cancel' => '❌ إلغاء',
         'btn_pause' => '⏸️ إيقاف مؤقت',
@@ -181,6 +195,9 @@ return [
         'btn_stop' => '⏹️ إيقاف كامل',
         'btn_main_menu' => '🏠 القائمة الرئيسية',
         'btn_check_sub' => '🔄 تحقق من الاشتراك',
+        'logs_title' => "📋 سجلات نشاطك الشخصية\n🔒 معزولة لحسابك فقط (الإجمالي: :total | صفحة :page/:pages)\n\n:entries",
+        'logs_empty' => "📋 سجلات نشاطك الشخصية\n\nلا توجد سجلات مسجلة لحسابك حتى الآن.",
+        'logs_cleared' => '🗑️ تم مسح سجلاتك الشخصية بنجاح.',
         'operation_cancelled' => '❌ تم إلغاء العملية.',
         'maintenance_active' => '🚧 البوت قيد الصيانة حالياً. يرجى المحاولة لاحقاً.',
 
@@ -266,6 +283,7 @@ return [
             . "/accounts — فحص والتحقق من الجلسات المسجلة\n"
             . "/extract — استخراج IDs و access_hash\n"
             . "/addmembers — إضافة أعضاء لقناة/مجموعة\n"
+            . "/logs — عرض سجلاتك الشخصية\n"
             . "/info — الشرح والأوامر\n"
             . "/lang — تغيير اللغة\n"
             . "/admin — لوحة الإدارة (للمشرفين فقط)\n"
@@ -314,10 +332,15 @@ return [
         'btn_add_extracted' => '👥 Añadir Extraídos (:count)',
         'btn_use_last_extracted' => '🆔 Usar Última Extracción (:count)',
         'btn_info' => 'ℹ️ Información',
+        'btn_logs' => '📋 Registros',
         'btn_lang' => '🌐 Idioma',
         'btn_admin' => '🛠️ Panel Admin',
         'btn_back' => '⬅️ Atrás',
         'btn_next' => '➡️ Siguiente',
+        'btn_prev_page' => '⬅️ Anterior',
+        'btn_next_page' => '➡️ Siguiente',
+        'btn_refresh_logs' => '🔄 Actualizar',
+        'btn_clear_logs' => '🗑️ Limpiar Registros',
         'btn_confirm' => '✅ Confirmar',
         'btn_cancel' => '❌ Cancelar',
         'btn_pause' => '⏸️ Pausar',
@@ -325,6 +348,9 @@ return [
         'btn_stop' => '⏹️ Detener',
         'btn_main_menu' => '🏠 Menú Principal',
         'btn_check_sub' => '🔄 Verificar Suscripción',
+        'logs_title' => "📋 Tus Registros de Actividad\n🔒 Aislados estrictamente para tu cuenta (Total: :total | Pág :page/:pages)\n\n:entries",
+        'logs_empty' => "📋 Tus Registros de Actividad\n\nAún no hay registros guardados para tu cuenta.",
+        'logs_cleared' => '🗑️ Tus registros personales han sido eliminados.',
         'operation_cancelled' => '❌ Operación cancelada.',
         'maintenance_active' => '🚧 El bot está en mantenimiento. Inténtalo más tarde.',
 
@@ -410,6 +436,7 @@ return [
             . "/accounts — Escanear y verificar cuentas\n"
             . "/extract — Extraer IDs y access_hash a ids.csv\n"
             . "/addmembers — Añadir miembros\n"
+            . "/logs — Ver tus registros personales\n"
             . "/info — Información y guía\n"
             . "/lang — Cambiar idioma\n"
             . "/admin — Panel de administración\n"
@@ -458,10 +485,15 @@ return [
         'btn_add_extracted' => '👥 Добавить извлечённых (:count)',
         'btn_use_last_extracted' => '🆔 Использовать последний сбор (:count)',
         'btn_info' => 'ℹ️ Информация',
+        'btn_logs' => '📋 Логи',
         'btn_lang' => '🌐 Язык',
         'btn_admin' => '🛠️ Панель админа',
         'btn_back' => '⬅️ Назад',
         'btn_next' => '➡️ Далее',
+        'btn_prev_page' => '⬅️ Назад',
+        'btn_next_page' => '➡️ Вперёд',
+        'btn_refresh_logs' => '🔄 Обновить',
+        'btn_clear_logs' => '🗑️ Очистить логи',
         'btn_confirm' => '✅ Подтвердить',
         'btn_cancel' => '❌ Отмена',
         'btn_pause' => '⏸️ Пауза',
@@ -469,6 +501,9 @@ return [
         'btn_stop' => '⏹️ Стоп',
         'btn_main_menu' => '🏠 Главное меню',
         'btn_check_sub' => '🔄 Проверить подписку',
+        'logs_title' => "📋 Ваши личные логи активности\n🔒 Доступны только вам (Всего: :total | Стр. :page/:pages)\n\n:entries",
+        'logs_empty' => "📋 Ваши личные логи активности\n\nДля вашего аккаунта пока нет записей.",
+        'logs_cleared' => '🗑️ Ваши личные логи очищены.',
         'operation_cancelled' => '❌ Операция отменена.',
         'maintenance_active' => '🚧 Бот находится на техническом обслуживании. Попробуйте позже.',
 
@@ -554,6 +589,7 @@ return [
             . "/accounts — Проверить сессии аккаунтов\n"
             . "/extract — Извлечь ID и access_hash\n"
             . "/addmembers — Добавить участников\n"
+            . "/logs — Просмотр личных логов\n"
             . "/info — Описание и команды\n"
             . "/lang — Сменить язык\n"
             . "/admin — Панель администратора\n"
@@ -602,10 +638,15 @@ return [
         'btn_add_extracted' => '👥 添加已提取成员 (:count)',
         'btn_use_last_extracted' => '🆔 使用上次提取列表 (:count)',
         'btn_info' => 'ℹ️ 信息',
+        'btn_logs' => '📋 日志',
         'btn_lang' => '🌐 语言',
         'btn_admin' => '🛠️ 管理面板',
         'btn_back' => '⬅️ 返回',
         'btn_next' => '➡️ 下一步',
+        'btn_prev_page' => '⬅️ 上一页',
+        'btn_next_page' => '➡️ 下一页',
+        'btn_refresh_logs' => '🔄 刷新',
+        'btn_clear_logs' => '🗑️ 清空日志',
         'btn_confirm' => '✅ 确认',
         'btn_cancel' => '❌ 取消',
         'btn_pause' => '⏸️ 暂停',
@@ -613,6 +654,9 @@ return [
         'btn_stop' => '⏹️ 停止',
         'btn_main_menu' => '🏠 主菜单',
         'btn_check_sub' => '🔄 检查订阅',
+        'logs_title' => "📋 您的个人操作日志\n🔒 仅限当前账号查看（总计: :total | 第 :page/:pages 页）\n\n:entries",
+        'logs_empty' => "📋 您的个人操作日志\n\n当前账号暂无日志记录。",
+        'logs_cleared' => '🗑️ 您的个人日志已清空。',
         'operation_cancelled' => '❌ 操作已取消。',
         'maintenance_active' => '🚧 机器人正在维护中，请稍后再试。',
 
@@ -698,6 +742,7 @@ return [
             . "/accounts — 扫描并验证已保存账号\n"
             . "/extract — 提取 ID 与 access_hash\n"
             . "/addmembers — 添加成员到群组/频道\n"
+            . "/logs — 查看个人操作日志\n"
             . "/info — 查看说明与指令\n"
             . "/lang — 切换语言\n"
             . "/admin — 管理面板（仅限 ADMIN_IDS）\n"

@@ -86,3 +86,17 @@ CREATE TABLE IF NOT EXISTS extracted_lists (
     updated_at VARCHAR(64) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Strictly user-isolated activity & execution logs (encrypted message payloads scoped by user_id)
+CREATE TABLE IF NOT EXISTS user_logs (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    job_id VARCHAR(64) NULL,
+    level VARCHAR(16) NOT NULL DEFAULT 'info',
+    event_type VARCHAR(48) NOT NULL,
+    target VARCHAR(255) NULL,
+    phone VARCHAR(32) NULL,
+    message_enc LONGTEXT NOT NULL,
+    created_at BIGINT NOT NULL,
+    KEY idx_user_logs_uid_created (user_id, created_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+

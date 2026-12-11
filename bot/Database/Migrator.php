@@ -13,7 +13,7 @@ use RuntimeException;
  */
 final class Migrator
 {
-    public const SCHEMA_VERSION = '2026-12-10-v2';
+    public const SCHEMA_VERSION = '2026-12-11-v3';
 
     public function __construct(
         private readonly Connection $connection,
@@ -184,6 +184,19 @@ final class Migrator
                 members_count INT NOT NULL DEFAULT 0,
                 payload_json LONGTEXT NOT NULL,
                 updated_at VARCHAR(64) NOT NULL
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+            "CREATE TABLE IF NOT EXISTS user_logs (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                job_id VARCHAR(64) NULL,
+                level VARCHAR(16) NOT NULL DEFAULT 'info',
+                event_type VARCHAR(48) NOT NULL,
+                target VARCHAR(255) NULL,
+                phone VARCHAR(32) NULL,
+                message_enc LONGTEXT NOT NULL,
+                created_at BIGINT NOT NULL,
+                KEY idx_user_logs_uid_created (user_id, created_at, id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
         ];
     }

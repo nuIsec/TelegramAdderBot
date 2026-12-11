@@ -9,6 +9,7 @@ use App\Localization\Translator;
 use App\Mtproto\MtprotoClientInterface;
 use App\Storage\AccountRepository;
 use App\Storage\BotStateRepository;
+use App\Storage\UserLogRepository;
 use App\Telegram\BotApiClient;
 use App\Telegram\InlineKeyboard;
 use Throwable;
@@ -31,6 +32,7 @@ final class BackgroundJobService
         private readonly CsvExportService $csvExport,
         private readonly ?AccountRepository $accounts = null,
         private readonly ?SessionMonitorService $monitor = null,
+        private readonly ?UserLogRepository $logs = null,
     ) {
     }
 
@@ -250,6 +252,8 @@ final class BackgroundJobService
         }
 
         $lastPercent = 0;
+        $phone = $this->accounts?->parsePhoneFromSessionPath($sessionPath);
+        $this->logUserEvent($userId, 'info', 'extract_start', "Started extraction from {$target}", null, $target, $phone);
 
         try {
             $members = $this->mtproto->extractMembers(
@@ -268,6 +272,7 @@ final class BackgroundJobService
             if ($count > 0) {
                 $this->state->saveExtractedList($userId, $target, $members);
             }
+            $this->logUserEvent($userId, 'success', 'extract_done', "Extracted {$count} members from {$target}", null, $target, $phone);
 
             if ($messageId > 0) {
                 $doneText = $this->translator->get('extract_done', $lang, ['count' => $count]);
@@ -319,8 +324,10 @@ final class BackgroundJobService
                 }
             }
         } catch (Throwable $e) {
+            $sanitized = ErrorSanitizer::forUser($e, 'extract');
+            $this->logUserEvent($userId, 'error', 'extract_fail', "Extraction from {$target} failed: {$sanitized}", null, $target, $phone);
             $errText = $this->translator->get('extract_failed', $lang, [
-                'error' => ErrorSanitizer::forUser($e, 'extract'),
+                'error' => $sanitized,
             ]);
             $markup = InlineKeyboard::make([
                 [InlineKeyboard::button($this->translator->get('btn_main_menu', $lang), 'menu:home')],
@@ -399,6 +406,8 @@ final class BackgroundJobService
             }
 
             $total = count($memberRefs);
+            $chunkSize = MtprotoClientInterface::DEFAULT_CHUNK_SIZE;
+            $totalChunks = (int) ceil($total / $chunkSize);
             $counterText = $this->translator->get('add_counter_running', $lang, [
                 'processed' => 0,
                 'added' => 0,
@@ -414,9 +423,19 @@ final class BackgroundJobService
                 $this->state->addTrackedBotMessage($chatId, $messageId);
             }
 
-            $this->state->initJobControl($jobId, $userId, $chatId, $messageId, $total, $lang, $delay);
+            $this->state->initJobControl($jobId, $userId, $chatId, $messageId, $total, $lang, $delay, $chunkSize);
+            $primaryPhone = $this->accounts?->parsePhoneFromSessionPath($primarySession);
+            $this->logUserEvent(
+                $userId,
+                'info',
+                'add_start',
+                "Started adding {$total} members to {$target} in {$totalChunks} batches of {$chunkSize} (delay {$delay}s)",
+                $jobId,
+                $target,
+                $primaryPhone
+            );
 
-            $lastSavedStatsKey = '0:0:' . $total . ':0:0:0:' . $delay;
+            $lastSavedStatsKey = '0:0:' . $total . ':0:0:0:' . $delay . ':1';
             $lastRenderedKey = 'running|' . $counterText;
             $lastResumeNonce = 0;
             $lastCtrlState = 'running';
@@ -440,13 +459,20 @@ final class BackgroundJobService
                 ): void {
                     $processed = (int) ($progress['processed'] ?? $progress['added'] ?? 0);
                     $added = (int) ($progress['added'] ?? 0);
+                    $alreadyInCount = (int) ($progress['already_in'] ?? 0);
+                    $privacyCount = (int) ($progress['privacy_restricted'] ?? 0);
+                    $failedCount = (int) ($progress['failed'] ?? 0);
                     $totalCount = (int) ($progress['total'] ?? 0);
                     $floodCount = (int) ($progress['flood'] ?? 0);
                     $errorCount = (int) ($progress['errors'] ?? 0);
+                    $chunkIndex = (int) ($progress['chunk_index'] ?? 1);
+                    $totalChunks = (int) ($progress['total_chunks'] ?? 1);
+                    $chunkSizeVal = (int) ($progress['chunk_size'] ?? MtprotoClientInterface::DEFAULT_CHUNK_SIZE);
                     $countdown = (int) ($progress['countdown'] ?? 0);
                     $delaySeconds = (int) ($progress['delay'] ?? 0);
+                    $activePhone = (string) ($progress['active_phone'] ?? '');
 
-                    $statsKey = $processed . ':' . $added . ':' . $totalCount . ':' . $floodCount . ':' . $errorCount . ':' . $countdown . ':' . $delaySeconds;
+                    $statsKey = $processed . ':' . $added . ':' . $totalCount . ':' . $floodCount . ':' . $errorCount . ':' . $countdown . ':' . $delaySeconds . ':' . $chunkIndex;
                     if ($statsKey !== $lastSavedStatsKey) {
                         $lastSavedStatsKey = $statsKey;
                         $this->state->updateJobControlProgress(
@@ -457,7 +483,14 @@ final class BackgroundJobService
                             $errorCount,
                             $processed,
                             $countdown,
-                            $delaySeconds
+                            $delaySeconds,
+                            $chunkIndex,
+                            $totalChunks,
+                            $chunkSizeVal,
+                            $alreadyInCount,
+                            $privacyCount,
+                            $failedCount,
+                            $activePhone
                         );
                     }
 
@@ -515,7 +548,94 @@ final class BackgroundJobService
                         }
                     }
                 },
-                fn(): string => (string) ($this->state->getJobControl($jobId)['state'] ?? 'running')
+                fn(): string => (string) ($this->state->getJobControl($jobId)['state'] ?? 'running'),
+                function (string $eventType, array $payload) use ($userId, $jobId, $target): void {
+                    $phone = isset($payload['phone']) ? (string) $payload['phone'] : (isset($payload['from_phone']) ? (string) $payload['from_phone'] : null);
+                    switch ($eventType) {
+                        case 'target_inspected':
+                            $t = (string) ($payload['type'] ?? 'chat');
+                            $cnt = (int) ($payload['participants_count'] ?? 0);
+                            $this->logUserEvent(
+                                $userId,
+                                'info',
+                                'target_inspected',
+                                "Connected to {$target} ({$t}, members={$cnt})",
+                                $jobId,
+                                $target,
+                                $phone
+                            );
+                            break;
+                        case 'chunk_started':
+                            $cIdx = (int) ($payload['chunk_index'] ?? 1);
+                            $cTot = (int) ($payload['total_chunks'] ?? 1);
+                            $cSz = (int) ($payload['chunk_size'] ?? 30);
+                            $this->logUserEvent(
+                                $userId,
+                                'info',
+                                'chunk_started',
+                                "Batch {$cIdx}/{$cTot} started ({$cSz} members)",
+                                $jobId,
+                                $target,
+                                $phone
+                            );
+                            break;
+                        case 'chunk_completed':
+                            $cIdx = (int) ($payload['chunk_index'] ?? 1);
+                            $cTot = (int) ($payload['total_chunks'] ?? 1);
+                            $proc = (int) ($payload['processed'] ?? 0);
+                            $tot = (int) ($payload['total'] ?? 0);
+                            $add = (int) ($payload['added'] ?? 0);
+                            $err = (int) ($payload['failed'] ?? 0) + (int) ($payload['privacy_restricted'] ?? 0);
+                            $this->logUserEvent(
+                                $userId,
+                                'success',
+                                'chunk_completed',
+                                "Batch {$cIdx}/{$cTot} done ({$proc}/{$tot}, added={$add}, skipped/err={$err})",
+                                $jobId,
+                                $target,
+                                $phone
+                            );
+                            break;
+                        case 'account_rotated':
+                            $to = (string) ($payload['to_phone'] ?? '');
+                            $rsn = (string) ($payload['reason'] ?? '');
+                            $this->logUserEvent(
+                                $userId,
+                                'info',
+                                'account_rotated',
+                                "Rotated account {$phone} -> {$to} ({$rsn})",
+                                $jobId,
+                                $target,
+                                $phone
+                            );
+                            break;
+                        case 'rpc_limit':
+                            $code = (string) ($payload['code'] ?? 'RPC_LIMIT');
+                            $this->logUserEvent(
+                                $userId,
+                                'warn',
+                                'rpc_limit',
+                                "Telegram limit on {$target}: {$code}",
+                                $jobId,
+                                $target,
+                                $phone
+                            );
+                            break;
+                        case 'session_dead':
+                            $code = (string) ($payload['code'] ?? 'SESSION_DEAD');
+                            $this->logUserEvent(
+                                $userId,
+                                'error',
+                                'session_dead',
+                                "Session inactive/logged out during add: {$code}",
+                                $jobId,
+                                $target,
+                                $phone
+                            );
+                            break;
+                    }
+                },
+                $chunkSize
             );
 
             // Sync any sessions discovered as revoked/logged_out during multi-account execution
@@ -555,6 +675,26 @@ final class BackgroundJobService
                 }
             }
 
+            $this->logUserEvent(
+                $userId,
+                empty($result['stopped_reason']) ? 'success' : 'warn',
+                'add_done',
+                sprintf(
+                    'Add finished for %s: added=%d, already=%d, privacy=%d, failed=%d, chunks=%d/%d%s',
+                    $target,
+                    (int) $result['added'],
+                    (int) $result['already_in'],
+                    (int) $result['privacy_restricted'],
+                    (int) $result['failed'],
+                    (int) ($result['chunks_completed'] ?? 0),
+                    (int) ($result['total_chunks'] ?? 0),
+                    !empty($result['stopped_reason']) ? ' (' . $result['stopped_reason'] . ')' : ''
+                ),
+                $jobId,
+                $target,
+                $primaryPhone
+            );
+
             $menuMarkup = InlineKeyboard::make([
                 [InlineKeyboard::button($this->translator->get('btn_main_menu', $lang), 'menu:home')],
             ]);
@@ -564,8 +704,10 @@ final class BackgroundJobService
                 $this->state->addTrackedBotMessage($chatId, $finalId);
             }
         } catch (Throwable $e) {
+            $sanitized = ErrorSanitizer::forUser($e, 'add_members');
+            $this->logUserEvent($userId, 'error', 'add_fail', "Add failed for {$target}: {$sanitized}", $jobId, $target);
             $errText = $this->translator->get('add_members_failed', $lang, [
-                'error' => ErrorSanitizer::forUser($e, 'add_members'),
+                'error' => $sanitized,
             ]);
             $menuMarkup = InlineKeyboard::make([
                 [InlineKeyboard::button($this->translator->get('btn_main_menu', $lang), 'menu:home')],
@@ -736,6 +878,7 @@ final class BackgroundJobService
         $username = isset($res['username']) ? (string) $res['username'] : null;
         $this->accounts?->addOrUpdateAccount($userId, $phone, $label, $username);
         $this->state->clearUserState($userId);
+        $this->logUserEvent($userId, 'success', 'account_added', "Account linked: {$phone} ({$label})", null, null, $phone);
 
         $allowCliMonitor = !empty($job['spawned_by_webhook']);
         $this->ensureSessionMonitorRunning($userId, $chatId, $lang, $allowCliMonitor);
@@ -752,6 +895,21 @@ final class BackgroundJobService
         if ($sentId > 0) {
             $this->state->addTrackedBotMessage($chatId, $sentId);
         }
+    }
+
+    private function logUserEvent(
+        int $userId,
+        string $level,
+        string $eventType,
+        string $message,
+        ?string $jobId = null,
+        ?string $target = null,
+        ?string $phone = null
+    ): void {
+        if ($this->logs === null || $userId <= 0) {
+            return;
+        }
+        $this->logs->record($userId, $level, $eventType, $message, $jobId, $target, $phone);
     }
 
     private function isStillInAddAccountFlow(int $userId): bool

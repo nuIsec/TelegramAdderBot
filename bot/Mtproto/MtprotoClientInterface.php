@@ -10,6 +10,8 @@ namespace App\Mtproto;
  */
 interface MtprotoClientInterface
 {
+    public const DEFAULT_CHUNK_SIZE = 30;
+
     public function isAvailable(): bool;
 
     /**
@@ -65,29 +67,40 @@ interface MtprotoClientInterface
     public function extractMembers(string $sessionPath, string $target, callable $onProgress): array;
 
     /**
-     * Adds user targets (user_id + access_hash or @username) directly to the target group or channel
-     * via one or more MTProto user accounts (with automatic rotation on flood/admin/session limits),
-     * configurable per-add delays with 1..N second progress updates, and live Pause/Stop control.
+     * Adds user targets (user_id + access_hash or @username) in sequential 30-member chunks
+     * directly to the target group or channel via one or more MTProto user accounts
+     * (with automatic rotation on flood/admin/session limits), configurable per-add delays
+     * with 1..N second progress updates, and live Pause/Stop control.
      *
      * @param string|string[] $sessionPaths Ordered list of session paths (primary first) or single session path
      * @param array<int, int|string|array{user_id?: int|string|null, access_hash?: int|string|null, username?: ?string, is_bot?: bool}> $memberRefs
      * @param callable(array{
      *   processed: int,
      *   added: int,
+     *   already_in: int,
+     *   privacy_restricted: int,
+     *   failed: int,
      *   total: int,
      *   flood: int,
      *   errors: int,
+     *   chunk_index: int,
+     *   total_chunks: int,
+     *   chunk_size: int,
      *   countdown: int,
      *   delay: int,
      *   active_phone: string
      * }): void $onProgress
      * @param (callable(): string)|null $controlChecker Returns 'running', 'paused', or 'stopped'
+     * @param (callable(string, array<string, mixed>): void)|null $onEvent Structured per-job log events
      * @return array{
      *   added: int,
      *   already_in: int,
      *   privacy_restricted: int,
      *   flood: int,
      *   failed: int,
+     *   chunks_completed: int,
+     *   total_chunks: int,
+     *   chunk_size: int,
      *   stopped_reason: ?string,
      *   stopped_diagnostic: ?string,
      *   logged_out_sessions: string[]
@@ -99,6 +112,8 @@ interface MtprotoClientInterface
         array $memberRefs,
         int $delaySeconds,
         callable $onProgress,
-        ?callable $controlChecker = null
+        ?callable $controlChecker = null,
+        ?callable $onEvent = null,
+        int $chunkSize = self::DEFAULT_CHUNK_SIZE
     ): array;
 }

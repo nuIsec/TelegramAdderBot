@@ -186,6 +186,7 @@ final class BotApplication
                 '/accounts', '/scan', '/unlink', '/detach', '/logout' => $this->userFlow->showAccountsMonitorMenu($chatId, $userId, $lang),
                 '/extract' => $this->userFlow->startExtract($chatId, $userId, $lang),
                 '/addmembers' => $this->userFlow->startAddMembers($chatId, $userId, $lang),
+                '/logs' => $this->userFlow->showUserLogs($chatId, $userId, $lang),
                 '/cancel' => $this->userFlow->sendMainMenu($chatId, $userId, $lang),
                 default => $this->userFlow->sendMainMenu($chatId, $userId, $lang),
             };

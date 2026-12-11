@@ -548,21 +548,31 @@ final class BotStateRepository
         int $messageId,
         int $total,
         string $lang,
-        int $delay = 0
+        int $delay = 0,
+        int $chunkSize = 30
     ): void {
         $safe = preg_replace('/[^a-f0-9]/', '', $jobId);
         if ($safe === '') {
             return;
         }
+        $safeChunkSize = max(1, $chunkSize);
+        $totalChunks = $total > 0 ? (int) ceil($total / $safeChunkSize) : 0;
         $payload = json_encode([
             'user_id' => $userId,
             'chat_id' => $chatId,
             'message_id' => $messageId,
             'processed' => 0,
             'added' => 0,
+            'already_in' => 0,
+            'privacy_restricted' => 0,
+            'failed' => 0,
             'total' => $total,
             'flood' => 0,
             'errors' => 0,
+            'chunk_index' => $totalChunks > 0 ? 1 : 0,
+            'total_chunks' => $totalChunks,
+            'chunk_size' => $safeChunkSize,
+            'active_phone' => '',
             'countdown' => 0,
             'delay' => max(0, $delay),
             'resume_nonce' => 0,
@@ -592,7 +602,14 @@ final class BotStateRepository
         int $errors = 0,
         ?int $processed = null,
         ?int $countdown = null,
-        ?int $delay = null
+        ?int $delay = null,
+        ?int $chunkIndex = null,
+        ?int $totalChunks = null,
+        ?int $chunkSize = null,
+        ?int $alreadyIn = null,
+        ?int $privacyRestricted = null,
+        ?int $failed = null,
+        ?string $activePhone = null
     ): void {
         $ctrl = $this->getJobControl($jobId);
         if ($ctrl === null) {
@@ -610,6 +627,27 @@ final class BotStateRepository
         }
         if ($delay !== null) {
             $ctrl['delay'] = max(0, $delay);
+        }
+        if ($chunkIndex !== null) {
+            $ctrl['chunk_index'] = max(0, $chunkIndex);
+        }
+        if ($totalChunks !== null) {
+            $ctrl['total_chunks'] = max(0, $totalChunks);
+        }
+        if ($chunkSize !== null) {
+            $ctrl['chunk_size'] = max(1, $chunkSize);
+        }
+        if ($alreadyIn !== null) {
+            $ctrl['already_in'] = max(0, $alreadyIn);
+        }
+        if ($privacyRestricted !== null) {
+            $ctrl['privacy_restricted'] = max(0, $privacyRestricted);
+        }
+        if ($failed !== null) {
+            $ctrl['failed'] = max(0, $failed);
+        }
+        if ($activePhone !== null) {
+            $ctrl['active_phone'] = $activePhone;
         }
         $ctrl['updated_at'] = time();
         $this->setSetting('job_ctrl_' . $jobId, json_encode($ctrl, JSON_UNESCAPED_SLASHES) ?: '{}');
