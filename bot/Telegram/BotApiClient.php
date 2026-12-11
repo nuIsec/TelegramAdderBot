@@ -28,7 +28,7 @@ final class BotApiClient
      * @param array<string, mixed> $params
      * @return array<string, mixed>
      */
-    public function call(string $method, array $params = [], int $timeout = 30, int $attempt = 0): array
+    public function call(string $method, array $params = [], int $timeout = 30, int $attempt = 0, bool $retryOn429 = true): array
     {
         $ch = curl_init($this->baseUrl . $method);
         if ($ch === false) {
@@ -65,9 +65,9 @@ final class BotApiClient
             $desc = (string) ($decoded['description'] ?? 'Unknown error');
             $code = (int) ($decoded['error_code'] ?? 0);
             $retryAfter = (int) ($decoded['parameters']['retry_after'] ?? 0);
-            if ($code === 429 && $retryAfter > 0 && $retryAfter <= 5 && $attempt < 1) {
+            if ($retryOn429 && $code === 429 && $retryAfter > 0 && $retryAfter <= 5 && $attempt < 1) {
                 sleep($retryAfter);
-                return $this->call($method, $params, $timeout, $attempt + 1);
+                return $this->call($method, $params, $timeout, $attempt + 1, $retryOn429);
             }
             throw new RuntimeException("Telegram API error [{$code}] on {$method}: {$desc}");
         }
@@ -79,8 +79,12 @@ final class BotApiClient
      * @param array<string, mixed>|null $replyMarkup
      * @return array<string, mixed>
      */
-    public function sendMessage(int|string $chatId, string $text, ?array $replyMarkup = null): array
-    {
+    public function sendMessage(
+        int|string $chatId,
+        string $text,
+        ?array $replyMarkup = null,
+        ?string $parseMode = null
+    ): array {
         $params = [
             'chat_id' => $chatId,
             'text' => $text,
@@ -88,6 +92,9 @@ final class BotApiClient
         ];
         if ($replyMarkup !== null) {
             $params['reply_markup'] = $replyMarkup;
+        }
+        if ($parseMode !== null && $parseMode !== '') {
+            $params['parse_mode'] = $parseMode;
         }
         return $this->call('sendMessage', $params);
     }
@@ -100,7 +107,9 @@ final class BotApiClient
         int|string $chatId,
         int $messageId,
         string $text,
-        ?array $replyMarkup = null
+        ?array $replyMarkup = null,
+        ?string $parseMode = null,
+        bool $retryOn429 = true
     ): ?array {
         $params = [
             'chat_id' => $chatId,
@@ -111,14 +120,35 @@ final class BotApiClient
         if ($replyMarkup !== null) {
             $params['reply_markup'] = $replyMarkup;
         }
+        if ($parseMode !== null && $parseMode !== '') {
+            $params['parse_mode'] = $parseMode;
+        }
 
         try {
-            return $this->call('editMessageText', $params);
+            return $this->call('editMessageText', $params, 30, 0, $retryOn429);
         } catch (RuntimeException $e) {
             if (str_contains($e->getMessage(), 'message is not modified')) {
                 return null;
             }
             throw $e;
+        }
+    }
+
+    public function deleteMessage(int|string $chatId, int $messageId): bool
+    {
+        if ($messageId <= 0) {
+            return false;
+        }
+
+        try {
+            $this->call('deleteMessage', [
+                'chat_id' => $chatId,
+                'message_id' => $messageId,
+            ]);
+            return true;
+        } catch (RuntimeException $e) {
+            // Message may already be deleted, >48h old, or inaccessible; ignore safely.
+            return false;
         }
     }
 

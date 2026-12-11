@@ -7,6 +7,7 @@ namespace App\Storage;
 use App\Config\Config;
 use App\Database\Connection;
 use App\Database\Crypto;
+use App\Telegram\BotApiClient;
 
 /**
  * MySQL PDO-backed repository using prepared statements to store bot settings,
@@ -385,7 +386,7 @@ final class BotStateRepository
     }
 
     /**
-     * Stores the user's latest extracted members (with access_hash) compressed & AES-256-GCM encrypted
+     * Stores the user's latest extracted members (with access_hash, group, group_id) compressed & AES-256-GCM encrypted
      * in MySQL so extraction connects directly to the Add Members workflow without keeping CSV files on disk.
      *
      * @param array<int, array<string, mixed>> $members
@@ -406,6 +407,8 @@ final class BotStateRepository
                 'access_hash' => (string) ($member['access_hash'] ?? ''),
                 'username' => (string) ($member['username'] ?? ''),
                 'first_name' => (string) ($member['first_name'] ?? ''),
+                'group' => (string) ($member['group'] ?? $sourceTarget),
+                'group_id' => (string) ($member['group_id'] ?? ''),
                 'status' => (string) ($member['status'] ?? ''),
                 'is_bot' => !empty($member['is_bot']),
             ];
@@ -457,7 +460,7 @@ final class BotStateRepository
     }
 
     /**
-     * @return array<int, array{user_id: int, access_hash: string, username: string, first_name: string, status: string, is_bot: bool}>
+     * @return array<int, array{user_id: int, access_hash: string, username: string, first_name: string, group: string, group_id: string, status: string, is_bot: bool}>
      */
     public function getExtractedListMembers(int $userId, bool $excludeBots = true): array
     {
@@ -490,6 +493,8 @@ final class BotStateRepository
                 'access_hash' => (string) ($item['access_hash'] ?? ''),
                 'username' => (string) ($item['username'] ?? ''),
                 'first_name' => (string) ($item['first_name'] ?? ''),
+                'group' => (string) ($item['group'] ?? ''),
+                'group_id' => (string) ($item['group_id'] ?? ''),
                 'status' => (string) ($item['status'] ?? ''),
                 'is_bot' => $isBot,
             ];
@@ -554,6 +559,8 @@ final class BotStateRepository
             'message_id' => $messageId,
             'added' => 0,
             'total' => $total,
+            'flood' => 0,
+            'errors' => 0,
             'lang' => $lang,
             'state' => 'running',
             'updated_at' => time(),
@@ -572,7 +579,7 @@ final class BotStateRepository
         $this->setSetting('job_ctrl_' . $jobId, json_encode($ctrl, JSON_UNESCAPED_SLASHES) ?: '{}');
     }
 
-    public function updateJobControlProgress(string $jobId, int $added, int $total): void
+    public function updateJobControlProgress(string $jobId, int $added, int $total, int $flood = 0, int $errors = 0): void
     {
         $ctrl = $this->getJobControl($jobId);
         if ($ctrl === null) {
@@ -580,6 +587,8 @@ final class BotStateRepository
         }
         $ctrl['added'] = $added;
         $ctrl['total'] = $total;
+        $ctrl['flood'] = $flood;
+        $ctrl['errors'] = $errors;
         $ctrl['updated_at'] = time();
         $this->setSetting('job_ctrl_' . $jobId, json_encode($ctrl, JSON_UNESCAPED_SLASHES) ?: '{}');
     }
@@ -623,6 +632,61 @@ final class BotStateRepository
         }
         $stmt = $this->db->pdo()->prepare('DELETE FROM settings WHERE key_name = :key');
         $stmt->execute([':key' => 'job_ctrl_' . $safe]);
+    }
+
+    public function addTrackedBotMessage(int|string $chatId, int $messageId): void
+    {
+        if ($messageId <= 0) {
+            return;
+        }
+        $ids = $this->getTrackedBotMessages($chatId);
+        if (!in_array($messageId, $ids, true)) {
+            $ids[] = $messageId;
+        }
+        if (count($ids) > 10) {
+            $ids = array_slice($ids, -10);
+        }
+        $this->setSetting('active_bot_msgs_' . $chatId, json_encode($ids) ?: '[]');
+    }
+
+    public function deleteTrackedBotMessages(BotApiClient $api, int|string $chatId, ?int $keepMessageId = null): void
+    {
+        $ids = $this->getTrackedBotMessages($chatId);
+        foreach ($ids as $id) {
+            if ($keepMessageId !== null && $id === $keepMessageId) {
+                continue;
+            }
+            $api->deleteMessage($chatId, $id);
+        }
+
+        if ($keepMessageId !== null && $keepMessageId > 0) {
+            $this->setSetting('active_bot_msgs_' . $chatId, json_encode([$keepMessageId]) ?: '[]');
+            return;
+        }
+
+        $stmt = $this->db->pdo()->prepare('DELETE FROM settings WHERE key_name = :key');
+        $stmt->execute([':key' => 'active_bot_msgs_' . $chatId]);
+    }
+
+    /** @return int[] */
+    private function getTrackedBotMessages(int|string $chatId): array
+    {
+        $raw = $this->getSetting('active_bot_msgs_' . $chatId);
+        if ($raw === null || $raw === '') {
+            return [];
+        }
+        $decoded = json_decode($raw, true);
+        if (!is_array($decoded)) {
+            return [];
+        }
+        $out = [];
+        foreach ($decoded as $item) {
+            $id = (int) $item;
+            if ($id > 0) {
+                $out[] = $id;
+            }
+        }
+        return array_values(array_unique($out));
     }
 
     public function isForceSubVerifiedCached(int $userId, string $channelsHash): bool

@@ -60,7 +60,7 @@ return [
         'no_saved_accounts' => '⚠️ No saved Telegram accounts found. Add an account first.',
 
         // Accounts Scan & 30s Session Verification
-        'accounts_menu_title' => "📱 Registered Accounts & Session Scan\n⏱️ 30s Auto-Verify: :monitor\n\n:list\n\nTap 🔍 Verify to check an account session now:",
+        'accounts_menu_title' => "📱 Registered Accounts & Session Scan\n⏱️ 30s Auto-Verify: :monitor\n\n:list\n\nTap 🔍 Verify to check an account session now (or tap /unlink_N to log out & remove):",
         'accounts_status_active' => '✅ Active',
         'accounts_status_logged_out' => '🔴 Logged Out',
         'accounts_status_disconnected' => '⚠️ Disconnected',
@@ -72,6 +72,9 @@ return [
         'accounts_scan_summary' => "🔎 Account Scan Complete:\n✅ Active: :active\n🔴 Logged Out: :logged_out\n⚠️ Errors: :errors",
         'session_logged_out_alert' => "🚨 Session Alert!\n\n📱 Account :phone has been logged out of its Telegram session.\nTap ➕ Add Account to sign in again.",
         'session_disconnected_alert' => "🚨 Session Disconnected!\n\n📱 Account :phone session was interrupted or disconnected.\n⚠️ Details: :error\n\nOpen 📱 Scan Accounts and tap 🔍 Verify to check again.",
+        'unlink_warning_countdown' => "⚠️ Session unlinked & logged out: <s>:phone</s>\n\n🔔 If you still see a login notification or security prompt on this phone, please wait — this phone number will be hidden automatically in :seconds s.",
+        'unlink_hidden_done' => '✅ Account session logged out and completely removed. Phone details have been hidden.',
+        'unlink_invalid_index' => '⚠️ Account not found. Open 📱 Scan Accounts and tap /unlink_N next to the account you want to disconnect.',
 
         // Extracting IDs
         'extract_select_account' => '📱 Select the saved account to use for extraction:',
@@ -95,12 +98,14 @@ return [
         'add_members_invalid_csv' => '⚠️ Could not read valid user IDs or access hashes from the provided file or source.',
         'add_members_no_extracted' => '⚠️ No recent extracted member list found. Send ids.csv or a source group @username.',
         'add_members_running' => "🚀 Adding members to :target...\n📊 Progress: :bar :percent%",
-        'add_counter_running' => 'Adding :added::total',
-        'add_counter_paused' => '⏸️ Paused :added::total',
-        'add_counter_stopped' => '⏹️ Stopped :added::total',
+        'add_counter_running' => "Adding :added::total\nAdded = :added\nFlood protection = :flood\nErrors = :errors",
+        'add_counter_paused' => "⏸️ Paused :added::total\nAdded = :added\nFlood protection = :flood\nErrors = :errors",
+        'add_counter_stopped' => "⏹️ Stopped :added::total\nAdded = :added\nFlood protection = :flood\nErrors = :errors",
+        'add_counter_countdown_line' => "\n⏳ :countdown / :delay s",
         'add_members_finished' => "✅ Member addition completed!\n🎯 Target: :target\n➕ Added: :added\nℹ️ Already in group: :already_in\n🔒 Privacy restricted: :privacy\n⚠️ Failed/Skipped: :failed",
         'add_members_stopped_by_user' => "\n\n⏹️ Stopped by user.",
         'add_members_stopped_reason' => "\n\n🛑 Stopped early due to Telegram limit/error: :reason",
+        'add_members_stopped_diagnostic' => "\n📋 Details: :details",
         'add_members_failed' => '❌ Member addition error: :error',
 
         // Information
@@ -203,7 +208,7 @@ return [
         'add_account_error' => '❌ فشل تسجيل الدخول: :error',
         'no_saved_accounts' => '⚠️ لا توجد حسابات تيليجرام محفوظة. قم بإضافة حساب أولاً.',
 
-        'accounts_menu_title' => "📱 الحسابات المسجلة وفحص الجلسات\n⏱️ الفحص التلقائي كل 30 ثانية: :monitor\n\n:list\n\nاضغط 🔍 تحقق لفحص جلسة أي حساب الآن:",
+        'accounts_menu_title' => "📱 الحسابات المسجلة وفحص الجلسات\n⏱️ الفحص التلقائي كل 30 ثانية: :monitor\n\n:list\n\nاضغط 🔍 تحقق لفحص جلسة أي حساب الآن (أو اضغط /unlink_N لفصل الجلسة وحذف الحساب):",
         'accounts_status_active' => '✅ نشط',
         'accounts_status_logged_out' => '🔴 مسجل خروج',
         'accounts_status_disconnected' => '⚠️ منقطع',
@@ -215,6 +220,9 @@ return [
         'accounts_scan_summary' => "🔎 اكتمل فحص الحسابات:\n✅ نشط: :active\n🔴 مسجل خروج: :logged_out\n⚠️ أخطاء: :errors",
         'session_logged_out_alert' => "🚨 تنبيه الجلسة!\n\n📱 الحساب :phone تم تسجيل الخروج من جلسته على تيليجرام.\nاضغط ➕ إضافة حساب لتسجيل الدخول مجدداً.",
         'session_disconnected_alert' => "🚨 انقطاع الجلسة!\n\n📱 الحساب :phone انقطع اتصاله بالجلسة أو توقفت الجلسة.\n⚠️ التفاصيل: :error\n\nافتح 📱 فحص الحسابات واضغط 🔍 تحقق للفحص مرة أخرى.",
+        'unlink_warning_countdown' => "⚠️ تم فصل الجلسة وتسجيل الخروج للحساب: <s>:phone</s>\n\n🔔 إذا وصلك إشعار تسجيل دخول أو رسالة تأكيد في هذا الرقم فلا تقلق، سيتم إخفاء الرقم تلقائياً خلال :seconds ثانية.",
+        'unlink_hidden_done' => '✅ تم تسجيل الخروج من جلسة الحساب وحذفها بالكامل وتم إخفاء بيانات الرقم.',
+        'unlink_invalid_index' => '⚠️ الحساب غير موجود. افتح 📱 فحص الحسابات واضغط على أمر الفصل /unlink_N بجانب الحساب المطلوب.',
 
         'extract_select_account' => '📱 اختر الحساب المحفوظ لاستخدامه في الاستخراج:',
         'extract_prompt_target' => '🎯 أرسل رابط أو معرف أو يوزر المجموعة أو القناة المستهدفة:',
@@ -236,12 +244,14 @@ return [
         'add_members_invalid_csv' => '⚠️ تعذر قراءة معرفات مستخدمين أو access_hash صالحة من الملف أو المصدر.',
         'add_members_no_extracted' => '⚠️ لا توجد قائمة مستخرجة محفوظة حالياً. أرسل ملف ids.csv أو معرف المجموعة المصدر.',
         'add_members_running' => "🚀 جاري إضافة الأعضاء إلى :target...\n📊 التقدم: :bar :percent%",
-        'add_counter_running' => 'جاري الإضافة :added::total',
-        'add_counter_paused' => '⏸️ متوقف مؤقتاً :added::total',
-        'add_counter_stopped' => '⏹️ متوقف بالكامل :added::total',
+        'add_counter_running' => "جاري الإضافة :added::total\nتمت اضافته = :added\nعامل حمايه من الاضافه = :flood\nخطا = :errors",
+        'add_counter_paused' => "⏸️ متوقف مؤقتاً :added::total\nتمت اضافته = :added\nعامل حمايه من الاضافه = :flood\nخطا = :errors",
+        'add_counter_stopped' => "⏹️ متوقف بالكامل :added::total\nتمت اضافته = :added\nعامل حمايه من الاضافه = :flood\nخطا = :errors",
+        'add_counter_countdown_line' => "\n⏳ :countdown / :delay ث",
         'add_members_finished' => "✅ اكتملت عملية إضافة الأعضاء!\n🎯 الهدف: :target\n➕ تمت الإضافة: :added\nℹ️ موجود مسبقاً: :already_in\n🔒 مقيد بالخصوصية: :privacy\n⚠️ فشل/تخطي: :failed",
         'add_members_stopped_by_user' => "\n\n⏹️ تم الإيقاف الكامل بواسطة المستخدم.",
         'add_members_stopped_reason' => "\n\n🛑 توقفت العملية مبكراً بسبب قيد من تيليجرام: :reason",
+        'add_members_stopped_diagnostic' => "\n📋 التفاصيل: :details",
         'add_members_failed' => '❌ خطأ أثناء إضافة الأعضاء: :error',
 
         'info_text' => "ℹ️ حول البوت\n\n"
@@ -342,7 +352,7 @@ return [
         'add_account_error' => '❌ Error de inicio de sesión: :error',
         'no_saved_accounts' => '⚠️ No hay cuentas guardadas. Añade una cuenta primero.',
 
-        'accounts_menu_title' => "📱 Cuentas Registradas y Escaneo\n⏱️ Verificación automática 30s: :monitor\n\n:list\n\nPulsa 🔍 Verificar para comprobar una sesión:",
+        'accounts_menu_title' => "📱 Cuentas Registradas y Escaneo\n⏱️ Verificación automática 30s: :monitor\n\n:list\n\nPulsa 🔍 Verificar para comprobar una sesión (o /unlink_N para cerrar sesión y eliminar):",
         'accounts_status_active' => '✅ Activa',
         'accounts_status_logged_out' => '🔴 Sesión cerrada',
         'accounts_status_disconnected' => '⚠️ Desconectada',
@@ -354,6 +364,9 @@ return [
         'accounts_scan_summary' => "🔎 Escaneo completado:\n✅ Activas: :active\n🔴 Cerradas: :logged_out\n⚠️ Errores: :errors",
         'session_logged_out_alert' => "🚨 ¡Alerta de Sesión!\n\n📱 La cuenta :phone cerró sesión en Telegram.\nPulsa ➕ Añadir Cuenta para iniciar sesión de nuevo.",
         'session_disconnected_alert' => "🚨 ¡Sesión Desconectada!\n\n📱 La sesión de la cuenta :phone se interrumpió o desconectó.\n⚠️ Detalles: :error\n\nAbre 📱 Escanear Cuentas y pulsa 🔍 Verificar.",
+        'unlink_warning_countdown' => "⚠️ Sesión desvinculada y cerrada: <s>:phone</s>\n\n🔔 Si aún ves un aviso de inicio de sesión o seguridad en este número, se ocultará automáticamente en :seconds s.",
+        'unlink_hidden_done' => '✅ Sesión cerrada y eliminada por completo. Los datos del número han sido ocultados.',
+        'unlink_invalid_index' => '⚠️ Cuenta no encontrada. Abre 📱 Escanear Cuentas y pulsa /unlink_N junto a la cuenta.',
 
         'extract_select_account' => '📱 Selecciona la cuenta guardada para la extracción:',
         'extract_prompt_target' => '🎯 Envía el Grupo o Canal objetivo (@usuario, enlace t.me o ID numérico):',
@@ -375,12 +388,14 @@ return [
         'add_members_invalid_csv' => '⚠️ No se pudieron leer IDs o access_hash válidos del archivo o fuente.',
         'add_members_no_extracted' => '⚠️ No hay una lista extraída guardada. Envía ids.csv o un grupo origen.',
         'add_members_running' => "🚀 Añadiendo miembros a :target...\n📊 Progreso: :bar :percent%",
-        'add_counter_running' => 'Añadiendo :added::total',
-        'add_counter_paused' => '⏸️ Pausado :added::total',
-        'add_counter_stopped' => '⏹️ Detenido :added::total',
+        'add_counter_running' => "Añadiendo :added::total\nAñadidos = :added\nProtección flood = :flood\nErrores = :errors",
+        'add_counter_paused' => "⏸️ Pausado :added::total\nAñadidos = :added\nProtección flood = :flood\nErrores = :errors",
+        'add_counter_stopped' => "⏹️ Detenido :added::total\nAñadidos = :added\nProtección flood = :flood\nErrores = :errors",
+        'add_counter_countdown_line' => "\n⏳ :countdown / :delay s",
         'add_members_finished' => "✅ ¡Proceso finalizado!\n🎯 Destino: :target\n➕ Añadidos: :added\nℹ️ Ya estaban: :already_in\n🔒 Privacidad restringida: :privacy\n⚠️ Fallidos/Omitidos: :failed",
         'add_members_stopped_by_user' => "\n\n⏹️ Detenido por el usuario.",
         'add_members_stopped_reason' => "\n\n🛑 Detenido antes por límite/error de Telegram: :reason",
+        'add_members_stopped_diagnostic' => "\n📋 Detalles: :details",
         'add_members_failed' => '❌ Error al añadir miembros: :error',
 
         'info_text' => "ℹ️ Información del Bot\n\n"
@@ -481,7 +496,7 @@ return [
         'add_account_error' => '❌ Ошибка входа: :error',
         'no_saved_accounts' => '⚠️ Нет сохранённых аккаунтов. Сначала добавьте аккаунт.',
 
-        'accounts_menu_title' => "📱 Зарегистрированные аккаунты и проверка сессий\n⏱️ Автопроверка каждые 30 сек: :monitor\n\n:list\n\nНажмите 🔍 Проверить для мгновенной проверки:",
+        'accounts_menu_title' => "📱 Зарегистрированные аккаунты и проверка сессий\n⏱️ Автопроверка каждые 30 сек: :monitor\n\n:list\n\nНажмите 🔍 Проверить для мгновенной проверки (или /unlink_N для выхода и удаления):",
         'accounts_status_active' => '✅ Активна',
         'accounts_status_logged_out' => '🔴 Вышел из сессии',
         'accounts_status_disconnected' => '⚠️ Отключена',
@@ -493,6 +508,9 @@ return [
         'accounts_scan_summary' => "🔎 Сканирование завершено:\n✅ Активных: :active\n🔴 Вышли: :logged_out\n⚠️ Ошибок: :errors",
         'session_logged_out_alert' => "🚨 Уведомление о сессии!\n\n📱 Аккаунт :phone вышел из сессии Telegram.\nНажмите ➕ Добавить аккаунт, чтобы войти снова.",
         'session_disconnected_alert' => "🚨 Сессия отключена!\n\n📱 Сессия аккаунта :phone была прервана или отключена.\n⚠️ Детали: :error\n\nОткройте 📱 Сканировать аккаунты и нажмите 🔍 Проверить.",
+        'unlink_warning_countdown' => "⚠️ Сессия отвязана и выполнен выход: <s>:phone</s>\n\n🔔 Если на этом номере всё ещё отображается уведомление о входе, номер будет автоматически скрыт через :seconds сек.",
+        'unlink_hidden_done' => '✅ Сессия аккаунта завершена и полностью удалена. Данные номера скрыты.',
+        'unlink_invalid_index' => '⚠️ Аккаунт не найден. Откройте 📱 Сканировать аккаунты и нажмите /unlink_N рядом с нужным номером.',
 
         'extract_select_account' => '📱 Выберите сохранённый аккаунт для извлечения:',
         'extract_prompt_target' => '🎯 Отправьте целевую группу или канал (@username, ссылку t.me или числовой ID):',
@@ -514,12 +532,14 @@ return [
         'add_members_invalid_csv' => '⚠️ Не удалось прочитать корректные ID или access_hash пользователей.',
         'add_members_no_extracted' => '⚠️ Сохранённый список извлечённых участников не найден. Отправьте ids.csv или группу-источник.',
         'add_members_running' => "🚀 Добавление участников в :target...\n📊 Прогресс: :bar :percent%",
-        'add_counter_running' => 'Добавление :added::total',
-        'add_counter_paused' => '⏸️ Пауза :added::total',
-        'add_counter_stopped' => '⏹️ Остановлено :added::total',
+        'add_counter_running' => "Добавление :added::total\nДобавлено = :added\nЗащита от флуда = :flood\nОшибки = :errors",
+        'add_counter_paused' => "⏸️ Пауза :added::total\nДобавлено = :added\nЗащита от флуда = :flood\nОшибки = :errors",
+        'add_counter_stopped' => "⏹️ Остановлено :added::total\nДобавлено = :added\nЗащита от флуда = :flood\nОшибки = :errors",
+        'add_counter_countdown_line' => "\n⏳ :countdown / :delay с",
         'add_members_finished' => "✅ Добавление завершено!\n🎯 Цель: :target\n➕ Добавлено: :added\nℹ️ Уже в группе: :already_in\n🔒 Ограничено приватностью: :privacy\n⚠️ Ошибки/Пропущено: :failed",
         'add_members_stopped_by_user' => "\n\n⏹️ Остановлено пользователем.",
         'add_members_stopped_reason' => "\n\n🛑 Остановлено досрочно из-за ограничения Telegram: :reason",
+        'add_members_stopped_diagnostic' => "\n📋 Подробности: :details",
         'add_members_failed' => '❌ Ошибка добавления: :error',
 
         'info_text' => "ℹ️ О боте\n\n"
@@ -620,7 +640,7 @@ return [
         'add_account_error' => '❌ 登录失败：:error',
         'no_saved_accounts' => '⚠️ 暂无已保存的 Telegram 账号，请先添加账号。',
 
-        'accounts_menu_title' => "📱 已注册账号与会话扫描\n⏱️ 每 30 秒自动验证：:monitor\n\n:list\n\n点击 🔍 验证 立即检测会话状态：",
+        'accounts_menu_title' => "📱 已注册账号与会话扫描\n⏱️ 每 30 秒自动验证：:monitor\n\n:list\n\n点击 🔍 验证 立即检测会话状态（或点击 /unlink_N 退出并移除账号）：",
         'accounts_status_active' => '✅ 在线有效',
         'accounts_status_logged_out' => '🔴 已退出登录',
         'accounts_status_disconnected' => '⚠️ 连接已断开',
@@ -632,6 +652,9 @@ return [
         'accounts_scan_summary' => "🔎 账号扫描完成：\n✅ 正常：:active\n🔴 已退出：:logged_out\n⚠️ 错误：:errors",
         'session_logged_out_alert' => "🚨 会话警报！\n\n📱 账号 :phone 的 Telegram 会话已退出登录。\n请点击 ➕ 添加账号 重新登录。",
         'session_disconnected_alert' => "🚨 会话连接中断！\n\n📱 账号 :phone 的会话已中断或断开连接。\n⚠️ 详情：:error\n\n请前往 📱 扫描账号 并点击 🔍 验证 重新检测。",
+        'unlink_warning_countdown' => "⚠️ 会话已解绑并退出登录：<s>:phone</s>\n\n🔔 如果该号码仍收到登录提示，号码将在 :seconds 秒后自动隐藏。",
+        'unlink_hidden_done' => '✅ 账号会话已退出并彻底移除，号码信息已隐藏。',
+        'unlink_invalid_index' => '⚠️ 未找到该账号。请打开 📱 扫描账号 并点击对应账号旁的 /unlink_N。',
 
         'extract_select_account' => '📱 选择用于提取的已保存账号：',
         'extract_prompt_target' => '🎯 请发送目标群组或频道（@用户名、t.me 链接、邀请链接或数字 ID）：',
@@ -653,12 +676,14 @@ return [
         'add_members_invalid_csv' => '⚠️ 无法从文件或来源读取有效的用户 ID 或 access_hash。',
         'add_members_no_extracted' => '⚠️ 暂无已保存的提取列表，请发送 ids.csv 或源群组。',
         'add_members_running' => "🚀 正在向 :target 添加成员...\n📊 进度：:bar :percent%",
-        'add_counter_running' => '正在添加 :added::total',
-        'add_counter_paused' => '⏸️ 已暂停 :added::total',
-        'add_counter_stopped' => '⏹️ 已停止 :added::total',
+        'add_counter_running' => "正在添加 :added::total\n已添加 = :added\n防刷屏触发 = :flood\n错误 = :errors",
+        'add_counter_paused' => "⏸️ 已暂停 :added::total\n已添加 = :added\n防刷屏触发 = :flood\n错误 = :errors",
+        'add_counter_stopped' => "⏹️ 已停止 :added::total\n已添加 = :added\n防刷屏触发 = :flood\n错误 = :errors",
+        'add_counter_countdown_line' => "\n⏳ :countdown / :delay 秒",
         'add_members_finished' => "✅ 成员添加完成！\n🎯 目标：:target\n➕ 成功添加：:added\nℹ️ 已在群内：:already_in\n🔒 隐私限制：:privacy\n⚠️ 失败/跳过：:failed",
         'add_members_stopped_by_user' => "\n\n⏹️ 已被用户停止。",
         'add_members_stopped_reason' => "\n\n🛑 因 Telegram 限制/错误提前停止：:reason",
+        'add_members_stopped_diagnostic' => "\n📋 详情: :details",
         'add_members_failed' => '❌ 添加成员出错：:error',
 
         'info_text' => "ℹ️ 关于本机器人\n\n"

@@ -41,7 +41,12 @@ interface MtprotoClientInterface
     public function checkSession(string $sessionPath): array;
 
     /**
-     * Extracts member records (including access_hash and status) from a target group or channel,
+     * Logs out an authorized MTProto session cleanly via auth->logOut() and purges stored/local session artifacts.
+     */
+    public function logOutSession(string $sessionPath): void;
+
+    /**
+     * Extracts member records (including access_hash, group, group_id, and status) from a target group or channel,
      * falling back to search queries and message-history sender scraping when member lists are hidden.
      *
      * @param callable(int, int, int): void $onProgress
@@ -51,6 +56,8 @@ interface MtprotoClientInterface
      *   username: string,
      *   first_name: string,
      *   last_name: string,
+     *   group: string,
+     *   group_id: string,
      *   status: string,
      *   is_bot: bool
      * }>
@@ -59,22 +66,34 @@ interface MtprotoClientInterface
 
     /**
      * Adds user targets (user_id + access_hash or @username) directly to the target group or channel
-     * via the MTProto user account (never sending DMs or join-request links) with configurable delays
-     * and live Pause/Stop control.
+     * via one or more MTProto user accounts (with automatic rotation on flood/admin/session limits),
+     * configurable per-add delays with 1..N second progress updates, and live Pause/Stop control.
      *
+     * @param string|string[] $sessionPaths Ordered list of session paths (primary first) or single session path
      * @param array<int, int|string|array{user_id?: int|string|null, access_hash?: int|string|null, username?: ?string, is_bot?: bool}> $memberRefs
-     * @param callable(int, int): void $onProgress Called whenever a member is successfully added: ($addedCount, $totalCount)
+     * @param callable(array{
+     *   added: int,
+     *   total: int,
+     *   flood: int,
+     *   errors: int,
+     *   countdown: int,
+     *   delay: int,
+     *   active_phone: string
+     * }): void $onProgress
      * @param (callable(): string)|null $controlChecker Returns 'running', 'paused', or 'stopped'
      * @return array{
      *   added: int,
      *   already_in: int,
      *   privacy_restricted: int,
+     *   flood: int,
      *   failed: int,
-     *   stopped_reason: ?string
+     *   stopped_reason: ?string,
+     *   stopped_diagnostic: ?string,
+     *   logged_out_sessions: string[]
      * }
      */
     public function addMembers(
-        string $sessionPath,
+        string|array $sessionPaths,
         string $target,
         array $memberRefs,
         int $delaySeconds,

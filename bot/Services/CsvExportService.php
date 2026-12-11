@@ -32,6 +32,8 @@ final class CsvExportService
      *   username?: string,
      *   first_name?: string,
      *   last_name?: string,
+     *   group?: string,
+     *   group_id?: int|string,
      *   status?: string,
      *   is_bot?: bool
      * }> $members
@@ -57,7 +59,7 @@ final class CsvExportService
 
             $headerResult = fputcsv(
                 $fp,
-                ['user_id', 'access_hash', 'username', 'first_name', 'last_name', 'status', 'is_bot'],
+                ['username', 'first name', 'user id', 'access hash', 'group', 'group id', 'status', 'is_bot'],
                 self::CSV_SEPARATOR,
                 self::CSV_ENCLOSURE,
                 self::CSV_ESCAPE
@@ -70,11 +72,12 @@ final class CsvExportService
                 $rowResult = fputcsv(
                     $fp,
                     [
-                        $this->cleanCsvCell((string) ($member['user_id'] ?? '')),
-                        $this->cleanCsvCell((string) ($member['access_hash'] ?? '')),
                         $this->cleanCsvCell((string) ($member['username'] ?? '')),
                         $this->cleanCsvCell((string) ($member['first_name'] ?? '')),
-                        $this->cleanCsvCell((string) ($member['last_name'] ?? '')),
+                        $this->cleanCsvCell((string) ($member['user_id'] ?? '')),
+                        $this->cleanCsvCell((string) ($member['access_hash'] ?? '')),
+                        $this->cleanCsvCell((string) ($member['group'] ?? '')),
+                        $this->cleanCsvCell((string) ($member['group_id'] ?? '')),
                         $this->cleanCsvCell((string) ($member['status'] ?? '')),
                         !empty($member['is_bot']) ? 'true' : 'false',
                     ],
@@ -103,10 +106,19 @@ final class CsvExportService
     }
 
     /**
-     * Parses member targets (user_id, access_hash, username) from uploaded ids.csv or teammember.csv payloads.
-     * Supports header-based mapping as well as legacy headerless CSVs.
+     * Parses member targets (user_id, access_hash, username, first_name, group, group_id, status)
+     * from uploaded ids.csv or teammember.csv payloads.
+     * Supports header-based mapping as well as legacy/main.py headerless CSVs.
      *
-     * @return array<int, array{user_id: ?int, access_hash: string, username: ?string}>
+     * @return array<int, array{
+     *   user_id: ?int,
+     *   access_hash: string,
+     *   username: ?string,
+     *   first_name: string,
+     *   group: string,
+     *   group_id: string,
+     *   status: string
+     * }>
      */
     public function parseIdsFromCsvContent(string $content, bool $excludeBots = true): array
     {
@@ -148,6 +160,10 @@ final class CsvExportService
             $userId = null;
             $accessHash = '';
             $username = null;
+            $firstName = '';
+            $group = '';
+            $groupId = '';
+            $status = '';
             $isBot = false;
 
             if ($colMap !== null) {
@@ -177,13 +193,37 @@ final class CsvExportService
                         $username = '@' . $rawUser;
                     }
                 }
+                if (isset($colMap['first_name'])) {
+                    $firstName = trim((string) ($cols[$colMap['first_name']] ?? ''));
+                }
+                if (isset($colMap['group'])) {
+                    $group = trim((string) ($cols[$colMap['group']] ?? ''));
+                }
+                if (isset($colMap['group_id'])) {
+                    $groupId = trim((string) ($cols[$colMap['group_id']] ?? ''));
+                }
+                if (isset($colMap['status'])) {
+                    $status = trim((string) ($cols[$colMap['status']] ?? ''));
+                }
             } else {
-                // Headerless or legacy CSV fallback
+                // Headerless CSV fallback: supports both legacy (id,hash,username) and main.py (username,first_name,id,hash,group,group_id,status)
                 $c0 = trim((string) ($cols[0] ?? ''));
                 $c1 = trim((string) ($cols[1] ?? ''));
                 $c2 = trim((string) ($cols[2] ?? ''));
+                $c3 = trim((string) ($cols[3] ?? ''));
 
-                if ($c0 !== '' && preg_match('/^\d+$/', $c0)) {
+                if ($c2 !== '' && preg_match('/^\d+$/', $c2) && ($c3 === '' || preg_match('/^-?\d+$/', $c3))) {
+                    $userId = (int) $c2;
+                    $accessHash = preg_match('/^-?\d+$/', $c3) ? $c3 : '';
+                    $candUser = ltrim($c0, '@');
+                    if ($candUser !== '' && preg_match('/^[A-Za-z0-9_]{3,}$/', $candUser)) {
+                        $username = '@' . $candUser;
+                    }
+                    $firstName = $c1;
+                    $group = trim((string) ($cols[4] ?? ''));
+                    $groupId = trim((string) ($cols[5] ?? ''));
+                    $status = trim((string) ($cols[6] ?? ''));
+                } elseif ($c0 !== '' && preg_match('/^\d+$/', $c0)) {
                     $userId = (int) $c0;
                     if ($c1 !== '' && preg_match('/^-?\d+$/', $c1)) {
                         $accessHash = $c1;
@@ -215,6 +255,10 @@ final class CsvExportService
                 'user_id' => $userId,
                 'access_hash' => $accessHash,
                 'username' => $username,
+                'first_name' => $firstName,
+                'group' => $group,
+                'group_id' => $groupId,
+                'status' => $status,
             ];
         }
 
@@ -238,6 +282,14 @@ final class CsvExportService
                 $map['access_hash'] = (int) $idx;
             } elseif (in_array($norm, ['username', 'user_name'], true)) {
                 $map['username'] = (int) $idx;
+            } elseif (in_array($norm, ['first_name', 'firstname', 'name'], true)) {
+                $map['first_name'] = (int) $idx;
+            } elseif ($norm === 'group') {
+                $map['group'] = (int) $idx;
+            } elseif (in_array($norm, ['group_id', 'groupid', 'chat_id'], true)) {
+                $map['group_id'] = (int) $idx;
+            } elseif ($norm === 'status') {
+                $map['status'] = (int) $idx;
             } elseif (in_array($norm, ['is_bot', 'bot'], true)) {
                 $map['is_bot'] = (int) $idx;
             }

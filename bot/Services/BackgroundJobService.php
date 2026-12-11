@@ -14,9 +14,9 @@ use App\Telegram\InlineKeyboard;
 use Throwable;
 
 /**
- * Executes long-running MTProto extraction, member-addition, and 30-second
- * session verification jobs either via detached CLI worker (`worker.php`)
- * during webhook requests, or inline when exec() is disabled.
+ * Executes long-running MTProto extraction, multi-account member-addition,
+ * 20-second unlink phone-hiding countdowns, and 30-second session verification jobs
+ * via detached CLI worker (`worker.php`) during webhook requests, or inline when exec() is disabled.
  */
 final class BackgroundJobService
 {
@@ -116,6 +116,8 @@ final class BackgroundJobService
                 $this->executeAddMembers($jobId, $job);
             } elseif ($type === 'session_monitor') {
                 $this->executeSessionMonitor($jobId, $job);
+            } elseif ($type === 'unlink_countdown') {
+                $this->executeUnlinkCountdown($job);
             } elseif ($type === 'login_phone') {
                 $this->executeLoginPhone($job);
             } elseif ($type === 'login_code') {
@@ -126,6 +128,55 @@ final class BackgroundJobService
         } finally {
             $this->state->deleteJob($jobId);
         }
+    }
+
+    /** @param array<string, mixed> $job */
+    private function executeUnlinkCountdown(array $job): void
+    {
+        $chatId = (int) ($job['chat_id'] ?? 0);
+        $lang = (string) ($job['lang'] ?? 'en');
+        $phone = (string) ($job['phone'] ?? '');
+        $messageId = (int) ($job['message_id'] ?? 0);
+
+        if ($chatId === 0 || $messageId <= 0) {
+            return;
+        }
+
+        $escapedPhone = htmlspecialchars($phone, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $editBackoffUntil = 0;
+
+        for ($sec = 19; $sec >= 1; $sec--) {
+            sleep(1);
+            if (time() < $editBackoffUntil) {
+                continue;
+            }
+            $text = $this->translator->get('unlink_warning_countdown', $lang, [
+                'phone' => $escapedPhone,
+                'seconds' => $sec,
+            ]);
+            try {
+                $this->api->editMessageText($chatId, $messageId, $text, null, 'HTML', false);
+            } catch (Throwable $e) {
+                $msg = $e->getMessage();
+                if (preg_match('/retry after\s+(\d+)/i', $msg, $m)) {
+                    $editBackoffUntil = time() + max(2, (int) $m[1]);
+                } elseif (str_contains(strtolower($msg), 'message to edit not found')) {
+                    break;
+                }
+            }
+        }
+
+        sleep(1);
+
+        $doneText = $this->translator->get('unlink_hidden_done', $lang);
+        $markup = InlineKeyboard::make([
+            [
+                InlineKeyboard::button($this->translator->get('btn_accounts', $lang), 'menu:accounts'),
+                InlineKeyboard::button($this->translator->get('btn_main_menu', $lang), 'menu:home'),
+            ],
+        ]);
+        $finalId = $this->safeEditOrSendMessage($chatId, $messageId, $doneText, $markup, 'HTML');
+        $this->state->addTrackedBotMessage($chatId, $finalId);
     }
 
     /** @param array<string, mixed> $job */
@@ -190,9 +241,14 @@ final class BackgroundJobService
         $lang = (string) ($job['lang'] ?? 'en');
         $sessionPath = (string) $job['session_path'];
         $target = (string) $job['target'];
+        $messageId = (int) ($job['progress_message_id'] ?? 0);
 
-        $sent = $this->api->sendMessage($chatId, InlineKeyboard::progressBar(0));
-        $messageId = (int) ($sent['result']['message_id'] ?? 0);
+        $messageId = $this->safeEditOrSendMessage($chatId, $messageId, InlineKeyboard::progressBar(0));
+        $this->state->deleteTrackedBotMessages($this->api, $chatId, $messageId > 0 ? $messageId : null);
+        if ($messageId > 0) {
+            $this->state->addTrackedBotMessage($chatId, $messageId);
+        }
+
         $lastPercent = 0;
 
         try {
@@ -203,7 +259,7 @@ final class BackgroundJobService
                     $bucket = (int) (floor($percent / 10) * 10);
                     if ($bucket > $lastPercent && $messageId > 0) {
                         $lastPercent = $bucket;
-                        $this->safeEditMessageText($chatId, $messageId, InlineKeyboard::progressBar($bucket));
+                        $this->safeEditMessageText($chatId, $messageId, InlineKeyboard::progressBar($bucket), null, null, false);
                     }
                 }
             );
@@ -213,19 +269,23 @@ final class BackgroundJobService
                 $this->state->saveExtractedList($userId, $target, $members);
             }
 
-            $doneText = $this->translator->get('extract_done', $lang, ['count' => $count]);
             if ($messageId > 0) {
+                $doneText = $this->translator->get('extract_done', $lang, ['count' => $count]);
                 $this->safeEditMessageText(
                     $chatId,
                     $messageId,
                     InlineKeyboard::progressBar(100) . "\n\n" . $doneText
                 );
-            } else {
-                $this->api->sendMessage($chatId, $doneText);
             }
 
             $caption = $this->translator->get('extract_csv_caption', $lang, ['count' => $count]);
             $this->csvExport->sendAndDestroyIdsCsv($chatId, $members, $caption);
+
+            // Clean up the temporary progress bar message after sending ids.csv (leaving ids.csv untouched in chat)
+            if ($messageId > 0) {
+                $this->api->deleteMessage($chatId, $messageId);
+                $this->state->deleteTrackedBotMessages($this->api, $chatId);
+            }
 
             if ($count > 0) {
                 $addableCount = count(array_filter(
@@ -233,7 +293,7 @@ final class BackgroundJobService
                     static fn(array $m): bool => empty($m['is_bot'])
                 ));
                 $hintCount = $addableCount > 0 ? $addableCount : $count;
-                $this->api->sendMessage(
+                $sentNext = $this->api->sendMessage(
                     $chatId,
                     $this->translator->get('extract_next_hint', $lang, ['count' => $hintCount]),
                     InlineKeyboard::make([
@@ -241,23 +301,33 @@ final class BackgroundJobService
                         [InlineKeyboard::button($this->translator->get('btn_main_menu', $lang), 'menu:home')],
                     ])
                 );
+                $nextMsgId = (int) ($sentNext['result']['message_id'] ?? 0);
+                if ($nextMsgId > 0) {
+                    $this->state->addTrackedBotMessage($chatId, $nextMsgId);
+                }
             } else {
-                $this->api->sendMessage(
+                $sentHome = $this->api->sendMessage(
                     $chatId,
                     $this->translator->get('welcome', $lang),
                     InlineKeyboard::make([
                         [InlineKeyboard::button($this->translator->get('btn_main_menu', $lang), 'menu:home')],
                     ])
                 );
+                $homeMsgId = (int) ($sentHome['result']['message_id'] ?? 0);
+                if ($homeMsgId > 0) {
+                    $this->state->addTrackedBotMessage($chatId, $homeMsgId);
+                }
             }
         } catch (Throwable $e) {
             $errText = $this->translator->get('extract_failed', $lang, [
                 'error' => ErrorSanitizer::forUser($e, 'extract'),
             ]);
-            if ($messageId > 0) {
-                $this->safeEditMessageText($chatId, $messageId, $errText);
-            } else {
-                $this->api->sendMessage($chatId, $errText);
+            $markup = InlineKeyboard::make([
+                [InlineKeyboard::button($this->translator->get('btn_main_menu', $lang), 'menu:home')],
+            ]);
+            $errMsgId = $this->safeEditOrSendMessage($chatId, $messageId, $errText, $markup);
+            if ($errMsgId > 0) {
+                $this->state->addTrackedBotMessage($chatId, $errMsgId);
             }
         }
     }
@@ -268,7 +338,11 @@ final class BackgroundJobService
         $chatId = (int) $job['chat_id'];
         $userId = (int) ($job['user_id'] ?? $chatId);
         $lang = (string) ($job['lang'] ?? 'en');
-        $sessionPath = (string) $job['session_path'];
+        $sessionPath = (string) ($job['session_path'] ?? '');
+        $sessionPaths = is_array($job['session_paths'] ?? null) && $job['session_paths'] !== []
+            ? array_values(array_filter($job['session_paths'], static fn(mixed $p): bool => is_string($p) && $p !== ''))
+            : ($sessionPath !== '' ? [$sessionPath] : []);
+        $primarySession = (string) ($sessionPaths[0] ?? $sessionPath);
         $target = (string) $job['target'];
         $delay = max(0, (int) ($job['delay'] ?? 5));
         $rawRefs = is_array($job['members'] ?? null) ? $job['members'] : [];
@@ -286,9 +360,9 @@ final class BackgroundJobService
         try {
             // If a source group/channel was provided instead of pre-loaded CSV/extracted members,
             // scrape it silently here (capturing access_hash) so no extra chatter message appears.
-            if ($memberRefs === [] && $sourceTarget !== '') {
+            if ($memberRefs === [] && $sourceTarget !== '' && $primarySession !== '') {
                 $extracted = $this->mtproto->extractMembers(
-                    $sessionPath,
+                    $primarySession,
                     $sourceTarget,
                     static function (): void {}
                 );
@@ -316,10 +390,10 @@ final class BackgroundJobService
                 $menuMarkup = InlineKeyboard::make([
                     [InlineKeyboard::button($this->translator->get('btn_main_menu', $lang), 'menu:home')],
                 ]);
-                if ($messageId > 0) {
-                    $this->safeEditMessageText($chatId, $messageId, $noRefsText, $menuMarkup);
-                } else {
-                    $this->api->sendMessage($chatId, $noRefsText, $menuMarkup);
+                $finalId = $this->safeEditOrSendMessage($chatId, $messageId, $noRefsText, $menuMarkup);
+                $this->state->deleteTrackedBotMessages($this->api, $chatId, $finalId > 0 ? $finalId : null);
+                if ($finalId > 0) {
+                    $this->state->addTrackedBotMessage($chatId, $finalId);
                 }
                 return;
             }
@@ -328,44 +402,109 @@ final class BackgroundJobService
             $counterText = $this->translator->get('add_counter_running', $lang, [
                 'added' => 0,
                 'total' => $total,
+                'flood' => 0,
+                'errors' => 0,
             ]);
             $ctrlMarkup = $this->buildAddControlKeyboard($jobId, $lang, false);
 
+            $messageId = $this->safeEditOrSendMessage($chatId, $messageId, $counterText, $ctrlMarkup);
+            $this->state->deleteTrackedBotMessages($this->api, $chatId, $messageId > 0 ? $messageId : null);
             if ($messageId > 0) {
-                $this->safeEditMessageText($chatId, $messageId, $counterText, $ctrlMarkup);
-            } else {
-                $sent = $this->api->sendMessage($chatId, $counterText, $ctrlMarkup);
-                $messageId = (int) ($sent['result']['message_id'] ?? 0);
+                $this->state->addTrackedBotMessage($chatId, $messageId);
             }
 
             $this->state->initJobControl($jobId, $userId, $chatId, $messageId, $total, $lang);
 
+            $lastSavedStatsKey = '0:' . $total . ':0:0';
+            $lastRenderedKey = 'running|' . $counterText;
+            $editBackoffUntil = 0;
+
             $result = $this->mtproto->addMembers(
-                $sessionPath,
+                $sessionPaths,
                 $target,
                 $memberRefs,
                 $delay,
-                function (int $added, int $totalCount) use ($jobId, $chatId, $messageId, $lang): void {
-                    $this->state->updateJobControlProgress($jobId, $added, $totalCount);
+                function (array $progress) use (
+                    $jobId,
+                    $chatId,
+                    $messageId,
+                    $lang,
+                    &$lastSavedStatsKey,
+                    &$lastRenderedKey,
+                    &$editBackoffUntil
+                ): void {
+                    $added = (int) ($progress['added'] ?? 0);
+                    $totalCount = (int) ($progress['total'] ?? 0);
+                    $floodCount = (int) ($progress['flood'] ?? 0);
+                    $errorCount = (int) ($progress['errors'] ?? 0);
+                    $countdown = (int) ($progress['countdown'] ?? 0);
+                    $delaySeconds = (int) ($progress['delay'] ?? 0);
+
+                    $statsKey = $added . ':' . $totalCount . ':' . $floodCount . ':' . $errorCount;
+                    if ($statsKey !== $lastSavedStatsKey) {
+                        $lastSavedStatsKey = $statsKey;
+                        $this->state->updateJobControlProgress($jobId, $added, $totalCount, $floodCount, $errorCount);
+                    }
+
                     if ($messageId <= 0) {
                         return;
                     }
+
                     $ctrl = $this->state->getJobControl($jobId);
                     $ctrlState = (string) ($ctrl['state'] ?? 'running');
                     if ($ctrlState === 'stopped') {
                         return;
                     }
                     $isPaused = $ctrlState === 'paused';
+
                     $text = $this->translator->get(
                         $isPaused ? 'add_counter_paused' : 'add_counter_running',
                         $lang,
-                        ['added' => $added, 'total' => $totalCount]
+                        [
+                            'added' => $added,
+                            'total' => $totalCount,
+                            'flood' => $floodCount,
+                            'errors' => $errorCount,
+                        ]
                     );
+                    if (!$isPaused && $countdown > 0 && $delaySeconds > 0) {
+                        $text .= $this->translator->get('add_counter_countdown_line', $lang, [
+                            'countdown' => $countdown,
+                            'delay' => $delaySeconds,
+                        ]);
+                    }
+
+                    $renderKey = $ctrlState . '|' . $text;
+                    if ($renderKey === $lastRenderedKey || time() < $editBackoffUntil) {
+                        return;
+                    }
+
                     $markup = $this->buildAddControlKeyboard($jobId, $lang, $isPaused);
-                    $this->safeEditMessageText($chatId, $messageId, $text, $markup);
+                    try {
+                        $this->api->editMessageText($chatId, $messageId, $text, $markup, null, false);
+                        $lastRenderedKey = $renderKey;
+                    } catch (Throwable $e) {
+                        $msg = $e->getMessage();
+                        if (preg_match('/retry after\s+(\d+)/i', $msg, $m)) {
+                            $editBackoffUntil = time() + max(2, (int) $m[1]);
+                        } elseif (str_contains($msg, '429') || str_contains(strtolower($msg), 'too many requests')) {
+                            $editBackoffUntil = time() + 4;
+                        }
+                    }
                 },
                 fn(): string => (string) ($this->state->getJobControl($jobId)['state'] ?? 'running')
             );
+
+            // Sync any sessions discovered as revoked/logged_out during multi-account execution
+            if ($this->accounts !== null && !empty($result['logged_out_sessions'])) {
+                $now = time();
+                foreach ($result['logged_out_sessions'] as $deadSessionPath) {
+                    $deadPhone = $this->accounts->parsePhoneFromSessionPath((string) $deadSessionPath);
+                    if ($deadPhone !== null) {
+                        $this->accounts->claimLogoutNotification($userId, $deadPhone, $now);
+                    }
+                }
+            }
 
             $doneText = $this->translator->get('add_members_finished', $lang, [
                 'target' => $target,
@@ -381,16 +520,20 @@ final class BackgroundJobService
                 $doneText .= $this->translator->get('add_members_stopped_reason', $lang, [
                     'reason' => (string) $result['stopped_reason'],
                 ]);
+                if (!empty($result['stopped_diagnostic'])) {
+                    $doneText .= $this->translator->get('add_members_stopped_diagnostic', $lang, [
+                        'details' => (string) $result['stopped_diagnostic'],
+                    ]);
+                }
             }
 
             $menuMarkup = InlineKeyboard::make([
                 [InlineKeyboard::button($this->translator->get('btn_main_menu', $lang), 'menu:home')],
             ]);
 
-            if ($messageId > 0) {
-                $this->safeEditMessageText($chatId, $messageId, $doneText, $menuMarkup);
-            } else {
-                $this->api->sendMessage($chatId, $doneText, $menuMarkup);
+            $finalId = $this->safeEditOrSendMessage($chatId, $messageId, $doneText, $menuMarkup);
+            if ($finalId > 0) {
+                $this->state->addTrackedBotMessage($chatId, $finalId);
             }
         } catch (Throwable $e) {
             $errText = $this->translator->get('add_members_failed', $lang, [
@@ -399,10 +542,9 @@ final class BackgroundJobService
             $menuMarkup = InlineKeyboard::make([
                 [InlineKeyboard::button($this->translator->get('btn_main_menu', $lang), 'menu:home')],
             ]);
-            if ($messageId > 0) {
-                $this->safeEditMessageText($chatId, $messageId, $errText, $menuMarkup);
-            } else {
-                $this->api->sendMessage($chatId, $errText, $menuMarkup);
+            $finalId = $this->safeEditOrSendMessage($chatId, $messageId, $errText, $menuMarkup);
+            if ($finalId > 0) {
+                $this->state->addTrackedBotMessage($chatId, $finalId);
             }
         } finally {
             $this->state->clearJobControl($jobId);
@@ -435,7 +577,10 @@ final class BackgroundJobService
             $cancelMarkup = InlineKeyboard::make([
                 [InlineKeyboard::button($this->translator->get('btn_cancel', $lang), 'flow:cancel')],
             ]);
-            $this->safeEditOrSendMessage($chatId, $messageId, $promptText, $cancelMarkup);
+            $sentId = $this->safeEditOrSendMessage($chatId, $messageId, $promptText, $cancelMarkup);
+            if ($sentId > 0) {
+                $this->state->addTrackedBotMessage($chatId, $sentId);
+            }
         } catch (Throwable $e) {
             if (!$this->isStillInAddAccountFlow($userId)) {
                 return;
@@ -450,7 +595,10 @@ final class BackgroundJobService
                     InlineKeyboard::button($this->translator->get('btn_main_menu', $lang), 'menu:home'),
                 ],
             ]);
-            $this->safeEditOrSendMessage($chatId, $messageId, $errText, $markup);
+            $sentId = $this->safeEditOrSendMessage($chatId, $messageId, $errText, $markup);
+            if ($sentId > 0) {
+                $this->state->addTrackedBotMessage($chatId, $sentId);
+            }
         }
     }
 
@@ -477,7 +625,10 @@ final class BackgroundJobService
                 $cancelMarkup = InlineKeyboard::make([
                     [InlineKeyboard::button($this->translator->get('btn_cancel', $lang), 'flow:cancel')],
                 ]);
-                $this->safeEditOrSendMessage($chatId, $messageId, $promptText, $cancelMarkup);
+                $sentId = $this->safeEditOrSendMessage($chatId, $messageId, $promptText, $cancelMarkup);
+                if ($sentId > 0) {
+                    $this->state->addTrackedBotMessage($chatId, $sentId);
+                }
                 return;
             }
 
@@ -493,7 +644,10 @@ final class BackgroundJobService
             $markup = InlineKeyboard::make([
                 [InlineKeyboard::button($this->translator->get('btn_cancel', $lang), 'flow:cancel')],
             ]);
-            $this->safeEditOrSendMessage($chatId, $messageId, $errText, $markup);
+            $sentId = $this->safeEditOrSendMessage($chatId, $messageId, $errText, $markup);
+            if ($sentId > 0) {
+                $this->state->addTrackedBotMessage($chatId, $sentId);
+            }
         }
     }
 
@@ -530,7 +684,10 @@ final class BackgroundJobService
             $markup = InlineKeyboard::make([
                 [InlineKeyboard::button($this->translator->get('btn_cancel', $lang), 'flow:cancel')],
             ]);
-            $this->safeEditOrSendMessage($chatId, $messageId, $errText, $markup);
+            $sentId = $this->safeEditOrSendMessage($chatId, $messageId, $errText, $markup);
+            if ($sentId > 0) {
+                $this->state->addTrackedBotMessage($chatId, $sentId);
+            }
         }
     }
 
@@ -562,7 +719,11 @@ final class BackgroundJobService
         $markup = InlineKeyboard::make([
             [InlineKeyboard::button($this->translator->get('btn_main_menu', $lang), 'menu:home')],
         ]);
-        $this->safeEditOrSendMessage($chatId, $messageId, $text, $markup);
+        $sentId = $this->safeEditOrSendMessage($chatId, $messageId, $text, $markup);
+        $this->state->deleteTrackedBotMessages($this->api, $chatId, $sentId > 0 ? $sentId : null);
+        if ($sentId > 0) {
+            $this->state->addTrackedBotMessage($chatId, $sentId);
+        }
     }
 
     private function isStillInAddAccountFlow(int $userId): bool
@@ -571,7 +732,7 @@ final class BackgroundJobService
         return $cur !== null && (string) ($cur['flow'] ?? '') === 'add_account';
     }
 
-    /** @param array<string, mixed> $job */
+    /** @return array<string, mixed> */
     private function buildAddControlKeyboard(string $jobId, string $lang, bool $isPaused): array
     {
         $toggleBtn = $isPaused
@@ -585,30 +746,42 @@ final class BackgroundJobService
     }
 
     /** @param array<string, mixed>|null $replyMarkup */
-    private function safeEditMessageText(int $chatId, int $messageId, string $text, ?array $replyMarkup = null): void
-    {
+    private function safeEditMessageText(
+        int $chatId,
+        int $messageId,
+        string $text,
+        ?array $replyMarkup = null,
+        ?string $parseMode = null,
+        bool $retryOn429 = true
+    ): void {
         try {
-            $this->api->editMessageText($chatId, $messageId, $text, $replyMarkup);
+            $this->api->editMessageText($chatId, $messageId, $text, $replyMarkup, $parseMode, $retryOn429);
         } catch (Throwable $e) {
             // Do not abort active job if user deleted progress message or Telegram briefly throttles edits.
         }
     }
 
     /** @param array<string, mixed>|null $replyMarkup */
-    private function safeEditOrSendMessage(int $chatId, int $messageId, string $text, ?array $replyMarkup = null): void
-    {
+    private function safeEditOrSendMessage(
+        int $chatId,
+        int $messageId,
+        string $text,
+        ?array $replyMarkup = null,
+        ?string $parseMode = null
+    ): int {
         if ($messageId > 0) {
             try {
-                $this->api->editMessageText($chatId, $messageId, $text, $replyMarkup);
-                return;
+                $this->api->editMessageText($chatId, $messageId, $text, $replyMarkup, $parseMode, true);
+                return $messageId;
             } catch (Throwable $e) {
                 if (str_contains(strtolower($e->getMessage()), 'message is not modified')) {
-                    return;
+                    return $messageId;
                 }
             }
         }
 
-        $this->api->sendMessage($chatId, $text, $replyMarkup);
+        $sent = $this->api->sendMessage($chatId, $text, $replyMarkup, $parseMode);
+        return (int) ($sent['result']['message_id'] ?? 0);
     }
 
     private function flushWebhookHttpResponse(): void

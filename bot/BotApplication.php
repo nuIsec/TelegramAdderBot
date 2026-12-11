@@ -12,11 +12,12 @@ use App\Services\ForceSubscribeService;
 use App\Storage\BotStateRepository;
 use App\Telegram\BotApiClient;
 use App\Telegram\InlineKeyboard;
+use Throwable;
 
 /**
  * Central update router for Telegram Bot API webhook and long-polling updates.
- * Enforces maintenance mode, Force Subscribe checks, command dispatch,
- * inline callback routing, and multi-step user/admin conversation states.
+ * Enforces maintenance mode, Force Subscribe checks, command dispatch (including /unlink_N),
+ * inline callback routing, tracked-message cleanup, and multi-step conversation states.
  */
 final class BotApplication
 {
@@ -131,7 +132,12 @@ final class BotApplication
         $isAdmin = $this->config->isAdmin($userId);
 
         if (!$isAdmin && $this->state->isMaintenanceMode()) {
-            $this->api->sendMessage($chatId, $this->translator->get('maintenance_active', $lang));
+            $sent = $this->api->sendMessage($chatId, $this->translator->get('maintenance_active', $lang));
+            $newId = (int) ($sent['result']['message_id'] ?? 0);
+            $this->state->deleteTrackedBotMessages($this->api, $chatId, $newId > 0 ? $newId : null);
+            if ($newId > 0) {
+                $this->state->addTrackedBotMessage($chatId, $newId);
+            }
             return;
         }
 
@@ -167,11 +173,17 @@ final class BotApplication
 
         if ($command !== null) {
             $this->state->clearUserState($userId);
+
+            if (preg_match('/^\/(?:unlink|detach|logout)_(\d+)$/', $command, $m)) {
+                $this->userFlow->unlinkAccountByIndex($chatId, $userId, $lang, (int) $m[1]);
+                return;
+            }
+
             match ($command) {
                 '/start' => $this->userFlow->sendMainMenu($chatId, $userId, $lang),
                 '/help', '/info' => $this->userFlow->showInfo($chatId, $lang),
                 '/addaccount' => $this->userFlow->startAddAccount($chatId, $userId, $lang),
-                '/accounts', '/scan' => $this->userFlow->showAccountsMonitorMenu($chatId, $userId, $lang),
+                '/accounts', '/scan', '/unlink', '/detach', '/logout' => $this->userFlow->showAccountsMonitorMenu($chatId, $userId, $lang),
                 '/extract' => $this->userFlow->startExtract($chatId, $userId, $lang),
                 '/addmembers' => $this->userFlow->startAddMembers($chatId, $userId, $lang),
                 '/cancel' => $this->userFlow->sendMainMenu($chatId, $userId, $lang),
@@ -217,10 +229,25 @@ final class BotApplication
         $text = $this->translator->get('force_sub_required', $lang);
         $markup = InlineKeyboard::make($rows);
 
-        if ($editMessageId !== null) {
-            $this->api->editMessageText($chatId, $editMessageId, $text, $markup);
-        } else {
-            $this->api->sendMessage($chatId, $text, $markup);
+        if ($editMessageId !== null && $editMessageId > 0) {
+            try {
+                $this->api->editMessageText($chatId, $editMessageId, $text, $markup, null, true);
+                $this->state->deleteTrackedBotMessages($this->api, $chatId, $editMessageId);
+                $this->state->addTrackedBotMessage($chatId, $editMessageId);
+                return;
+            } catch (Throwable $e) {
+                if (str_contains(strtolower($e->getMessage()), 'message is not modified')) {
+                    $this->state->addTrackedBotMessage($chatId, $editMessageId);
+                    return;
+                }
+            }
+        }
+
+        $sent = $this->api->sendMessage($chatId, $text, $markup);
+        $newId = (int) ($sent['result']['message_id'] ?? 0);
+        $this->state->deleteTrackedBotMessages($this->api, $chatId, $newId > 0 ? $newId : null);
+        if ($newId > 0) {
+            $this->state->addTrackedBotMessage($chatId, $newId);
         }
     }
 

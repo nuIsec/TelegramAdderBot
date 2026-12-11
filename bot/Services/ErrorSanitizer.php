@@ -58,8 +58,11 @@ final class ErrorSanitizer
         if (str_contains($raw, 'PASSWORD_HASH_INVALID')) {
             return 'Incorrect 2FA password.';
         }
-        if (str_contains($raw, 'CHAT_ADMIN_REQUIRED')) {
-            return 'Admin permission is required in this group or channel.';
+        if (str_contains($raw, 'CHAT_ADMIN_REQUIRED') || str_contains($raw, 'CHAT_ADMIN_INVITE_REQUIRED')) {
+            return 'Admin permission is required to invite members in this group or channel.';
+        }
+        if (str_contains($raw, 'CHAT_WRITE_FORBIDDEN') || str_contains($raw, 'USER_BANNED_IN_CHANNEL')) {
+            return 'This account is restricted or banned from adding members to the target chat.';
         }
         if (str_contains($raw, 'CHANNEL_PRIVATE')) {
             return 'Target channel or group is private or inaccessible to this account.';
@@ -67,7 +70,7 @@ final class ErrorSanitizer
         if (str_contains($raw, 'USERNAME_NOT_OCCUPIED') || str_contains($raw, 'USERNAME_INVALID')) {
             return 'The specified @username was not found.';
         }
-        if (str_contains($raw, 'AUTH_KEY_UNREGISTERED') || str_contains($raw, 'SESSION_REVOKED')) {
+        if (str_contains($raw, 'AUTH_KEY_') || str_contains($raw, 'SESSION_REVOKED') || str_contains($raw, 'SESSION_EXPIRED')) {
             return 'Session expired or revoked. Please re-add this account.';
         }
         if (

@@ -316,6 +316,29 @@ final class AccountRepository
         return $next;
     }
 
+    public function removeAccount(int $userId, string $phone): void
+    {
+        $phone = self::sanitizePhone($phone);
+        $sessionPath = $this->sessionPath($userId, $phone);
+
+        $stmt = $this->db->pdo()->prepare(
+            'DELETE FROM accounts WHERE user_id = :user_id AND phone = :phone'
+        );
+        $stmt->execute([
+            ':user_id' => $userId,
+            ':phone' => $phone,
+        ]);
+
+        $this->deleteStoredSessionByPath($sessionPath);
+        $this->purgeLocalSessionPath($sessionPath);
+    }
+
+    public function parsePhoneFromSessionPath(string $sessionPath): ?string
+    {
+        $meta = $this->parseSessionMeta($sessionPath);
+        return $meta !== null ? $meta['phone'] : null;
+    }
+
     /**
      * Encrypts and stores a MadelineProto session directory/file in the `mtproto_sessions`
      * SQL table so session credentials survive redeploys without plaintext exposure.

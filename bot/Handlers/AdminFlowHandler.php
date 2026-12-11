@@ -36,7 +36,7 @@ final class AdminFlowHandler
     public function showAdminHome(int $chatId, int $userId, string $lang, ?int $editMessageId = null): void
     {
         if (!$this->config->isAdmin($userId)) {
-            $this->api->sendMessage($chatId, $this->translator->get('admin_denied', $lang));
+            $this->sendOrEditScreen($chatId, $editMessageId, $this->translator->get('admin_denied', $lang));
             return;
         }
 
@@ -69,11 +69,7 @@ final class AdminFlowHandler
             ],
         ]);
 
-        if ($editMessageId !== null) {
-            $this->api->editMessageText($chatId, $editMessageId, $text, $markup);
-        } else {
-            $this->api->sendMessage($chatId, $text, $markup);
-        }
+        $this->sendOrEditScreen($chatId, $editMessageId, $text, $markup);
     }
 
     /**
@@ -100,7 +96,7 @@ final class AdminFlowHandler
 
         if ($data === 'admin:fs_add') {
             $this->state->setUserState($userId, 'admin', 'fs_add');
-            $this->api->editMessageText(
+            $this->sendOrEditScreen(
                 $chatId,
                 $messageId,
                 $this->translator->get('admin_fs_prompt_add', $lang),
@@ -124,7 +120,7 @@ final class AdminFlowHandler
             }
             $rows[] = [InlineKeyboard::button($this->translator->get('btn_back', $lang), 'admin:fs')];
 
-            $this->api->editMessageText(
+            $this->sendOrEditScreen(
                 $chatId,
                 $messageId,
                 $this->translator->get('admin_fs_choose_remove', $lang),
@@ -177,7 +173,7 @@ final class AdminFlowHandler
                 'maintenance' => $maintenance,
             ]);
 
-            $this->api->editMessageText(
+            $this->sendOrEditScreen(
                 $chatId,
                 $messageId,
                 $text,
@@ -203,7 +199,7 @@ final class AdminFlowHandler
 
         if ($data === 'admin:broadcast') {
             $this->state->setUserState($userId, 'admin', 'broadcast_text');
-            $this->api->editMessageText(
+            $this->sendOrEditScreen(
                 $chatId,
                 $messageId,
                 $this->translator->get('admin_broadcast_prompt', $lang),
@@ -249,11 +245,7 @@ final class AdminFlowHandler
                 [InlineKeyboard::button($this->translator->get('btn_back', $lang), 'admin:home')],
             ]);
 
-            try {
-                $this->api->editMessageText($chatId, $messageId, $doneText, $markup);
-            } catch (Throwable $e) {
-                $this->api->sendMessage($chatId, $doneText, $markup);
-            }
+            $this->sendOrEditScreen($chatId, $messageId, $doneText, $markup);
         }
 
         return false;
@@ -263,7 +255,7 @@ final class AdminFlowHandler
     {
         if (!$this->config->isAdmin($userId)) {
             $this->state->clearUserState($userId);
-            $this->api->sendMessage($chatId, $this->translator->get('admin_denied', $lang));
+            $this->sendOrEditScreen($chatId, null, $this->translator->get('admin_denied', $lang));
             return;
         }
 
@@ -285,8 +277,9 @@ final class AdminFlowHandler
                         'error' => $errDetail,
                     ]);
                 }
-                $this->api->sendMessage(
+                $this->sendOrEditScreen(
                     $chatId,
+                    null,
                     $msg,
                     InlineKeyboard::make([
                         [InlineKeyboard::button($this->translator->get('btn_back', $lang), 'admin:fs')],
@@ -302,16 +295,15 @@ final class AdminFlowHandler
 
             $label = (string) ($channel['title'] ?? $channel['username'] ?? $channel['id']);
             if (!$added) {
-                $this->api->sendMessage($chatId, $this->translator->get('admin_fs_already_added', $lang));
+                $banner = $this->translator->get('admin_fs_already_added', $lang);
             } else {
-                $msg = $this->translator->get('admin_fs_added', $lang, ['channel' => $label]);
+                $banner = $this->translator->get('admin_fs_added', $lang, ['channel' => $label]);
                 if (($res['warning'] ?? '') === 'bot_not_admin') {
-                    $msg .= "\n\n" . $this->translator->get('admin_fs_bot_not_admin_warn', $lang, ['channel' => $label]);
+                    $banner .= "\n\n" . $this->translator->get('admin_fs_bot_not_admin_warn', $lang, ['channel' => $label]);
                 }
-                $this->api->sendMessage($chatId, $msg);
             }
 
-            $this->showForceSubMenu($chatId, $lang);
+            $this->showForceSubMenu($chatId, $lang, null, $banner);
             return;
         }
 
@@ -325,8 +317,9 @@ final class AdminFlowHandler
                 'message' => $text,
                 'count' => $count,
             ]);
-            $this->api->sendMessage(
+            $this->sendOrEditScreen(
                 $chatId,
+                null,
                 $preview,
                 InlineKeyboard::make([
                     [
@@ -338,8 +331,12 @@ final class AdminFlowHandler
         }
     }
 
-    private function showForceSubMenu(int $chatId, string $lang, ?int $editMessageId = null): void
-    {
+    private function showForceSubMenu(
+        int $chatId,
+        string $lang,
+        ?int $editMessageId = null,
+        ?string $banner = null
+    ): void {
         $channels = $this->state->getForceSubChannels();
         if ($channels === []) {
             $list = $this->translator->get('admin_fs_empty', $lang);
@@ -356,6 +353,9 @@ final class AdminFlowHandler
             'count' => count($channels),
             'list' => $list,
         ]);
+        if ($banner !== null && $banner !== '') {
+            $text = $banner . "\n\n" . $text;
+        }
 
         $markup = InlineKeyboard::make([
             [
@@ -367,11 +367,7 @@ final class AdminFlowHandler
             ],
         ]);
 
-        if ($editMessageId !== null) {
-            $this->api->editMessageText($chatId, $editMessageId, $text, $markup);
-        } else {
-            $this->api->sendMessage($chatId, $text, $markup);
-        }
+        $this->sendOrEditScreen($chatId, $editMessageId, $text, $markup);
     }
 
     private function showDefaultLangMenu(int $chatId, string $lang, ?int $editMessageId = null): void
@@ -399,10 +395,36 @@ final class AdminFlowHandler
 
         $text = $this->translator->get('admin_default_lang_prompt', $lang);
 
-        if ($editMessageId !== null) {
-            $this->api->editMessageText($chatId, $editMessageId, $text, $markup);
-        } else {
-            $this->api->sendMessage($chatId, $text, $markup);
+        $this->sendOrEditScreen($chatId, $editMessageId, $text, $markup);
+    }
+
+    /** @param array<string, mixed>|null $replyMarkup */
+    private function sendOrEditScreen(
+        int $chatId,
+        ?int $editMessageId,
+        string $text,
+        ?array $replyMarkup = null
+    ): int {
+        if ($editMessageId !== null && $editMessageId > 0) {
+            try {
+                $this->api->editMessageText($chatId, $editMessageId, $text, $replyMarkup, null, true);
+                $this->state->deleteTrackedBotMessages($this->api, $chatId, $editMessageId);
+                $this->state->addTrackedBotMessage($chatId, $editMessageId);
+                return $editMessageId;
+            } catch (Throwable $e) {
+                if (str_contains(strtolower($e->getMessage()), 'message is not modified')) {
+                    $this->state->addTrackedBotMessage($chatId, $editMessageId);
+                    return $editMessageId;
+                }
+            }
         }
+
+        $sent = $this->api->sendMessage($chatId, $text, $replyMarkup);
+        $newId = (int) ($sent['result']['message_id'] ?? 0);
+        $this->state->deleteTrackedBotMessages($this->api, $chatId, $newId > 0 ? $newId : null);
+        if ($newId > 0) {
+            $this->state->addTrackedBotMessage($chatId, $newId);
+        }
+        return $newId;
     }
 }
