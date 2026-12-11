@@ -547,7 +547,8 @@ final class BotStateRepository
         int $chatId,
         int $messageId,
         int $total,
-        string $lang
+        string $lang,
+        int $delay = 0
     ): void {
         $safe = preg_replace('/[^a-f0-9]/', '', $jobId);
         if ($safe === '') {
@@ -557,10 +558,14 @@ final class BotStateRepository
             'user_id' => $userId,
             'chat_id' => $chatId,
             'message_id' => $messageId,
+            'processed' => 0,
             'added' => 0,
             'total' => $total,
             'flood' => 0,
             'errors' => 0,
+            'countdown' => 0,
+            'delay' => max(0, $delay),
+            'resume_nonce' => 0,
             'lang' => $lang,
             'state' => 'running',
             'updated_at' => time(),
@@ -579,8 +584,16 @@ final class BotStateRepository
         $this->setSetting('job_ctrl_' . $jobId, json_encode($ctrl, JSON_UNESCAPED_SLASHES) ?: '{}');
     }
 
-    public function updateJobControlProgress(string $jobId, int $added, int $total, int $flood = 0, int $errors = 0): void
-    {
+    public function updateJobControlProgress(
+        string $jobId,
+        int $added,
+        int $total,
+        int $flood = 0,
+        int $errors = 0,
+        ?int $processed = null,
+        ?int $countdown = null,
+        ?int $delay = null
+    ): void {
         $ctrl = $this->getJobControl($jobId);
         if ($ctrl === null) {
             return;
@@ -589,6 +602,15 @@ final class BotStateRepository
         $ctrl['total'] = $total;
         $ctrl['flood'] = $flood;
         $ctrl['errors'] = $errors;
+        if ($processed !== null) {
+            $ctrl['processed'] = max(0, $processed);
+        }
+        if ($countdown !== null) {
+            $ctrl['countdown'] = max(0, $countdown);
+        }
+        if ($delay !== null) {
+            $ctrl['delay'] = max(0, $delay);
+        }
         $ctrl['updated_at'] = time();
         $this->setSetting('job_ctrl_' . $jobId, json_encode($ctrl, JSON_UNESCAPED_SLASHES) ?: '{}');
     }
@@ -603,7 +625,11 @@ final class BotStateRepository
         if (!in_array($state, ['running', 'paused', 'stopped'], true)) {
             return null;
         }
+        $prevState = (string) ($ctrl['state'] ?? 'running');
         $ctrl['state'] = $state;
+        if ($state === 'running' && $prevState === 'paused') {
+            $ctrl['resume_nonce'] = ((int) ($ctrl['resume_nonce'] ?? 0)) + 1;
+        }
         $ctrl['updated_at'] = time();
         $this->setSetting('job_ctrl_' . $jobId, json_encode($ctrl, JSON_UNESCAPED_SLASHES) ?: '{}');
         return $ctrl;
@@ -630,8 +656,10 @@ final class BotStateRepository
         if ($safe === '') {
             return;
         }
-        $stmt = $this->db->pdo()->prepare('DELETE FROM settings WHERE key_name = :key');
-        $stmt->execute([':key' => 'job_ctrl_' . $safe]);
+        $this->db->run(static function (\PDO $pdo) use ($safe): void {
+            $stmt = $pdo->prepare('DELETE FROM settings WHERE key_name = :key');
+            $stmt->execute([':key' => 'job_ctrl_' . $safe]);
+        });
     }
 
     public function addTrackedBotMessage(int|string $chatId, int $messageId): void
@@ -718,23 +746,27 @@ final class BotStateRepository
 
     private function getSetting(string $key): ?string
     {
-        $stmt = $this->db->pdo()->prepare('SELECT value_text FROM settings WHERE key_name = :key');
-        $stmt->execute([':key' => $key]);
-        $val = $stmt->fetchColumn();
-        return is_string($val) ? $val : null;
+        return $this->db->run(static function (\PDO $pdo) use ($key): ?string {
+            $stmt = $pdo->prepare('SELECT value_text FROM settings WHERE key_name = :key');
+            $stmt->execute([':key' => $key]);
+            $val = $stmt->fetchColumn();
+            return is_string($val) ? $val : null;
+        });
     }
 
     private function setSetting(string $key, string $value): void
     {
-        $stmt = $this->db->pdo()->prepare(
-            'INSERT INTO settings (key_name, value_text, updated_at)
-             VALUES (:key_name, :value_text, :updated_at)
-             ON DUPLICATE KEY UPDATE value_text = VALUES(value_text), updated_at = VALUES(updated_at)'
-        );
-        $stmt->execute([
-            ':key_name' => $key,
-            ':value_text' => $value,
-            ':updated_at' => gmdate('c'),
-        ]);
+        $this->db->run(static function (\PDO $pdo) use ($key, $value): void {
+            $stmt = $pdo->prepare(
+                'INSERT INTO settings (key_name, value_text, updated_at)
+                 VALUES (:key_name, :value_text, :updated_at)
+                 ON DUPLICATE KEY UPDATE value_text = VALUES(value_text), updated_at = VALUES(updated_at)'
+            );
+            $stmt->execute([
+                ':key_name' => $key,
+                ':value_text' => $value,
+                ':updated_at' => gmdate('c'),
+            ]);
+        });
     }
 }

@@ -7,6 +7,7 @@ namespace App\Services;
 use App\Config\Config;
 use App\Localization\Translator;
 use App\Mtproto\MtprotoClientInterface;
+use App\Mtproto\TelegramErrorClassifier;
 use App\Storage\AccountRepository;
 use App\Storage\BotStateRepository;
 use App\Telegram\BotApiClient;
@@ -272,32 +273,6 @@ final class SessionMonitorService
 
     private function isLoggedOutException(Throwable $e): bool
     {
-        $rpc = $e instanceof \danog\MadelineProto\RPCErrorException ? (string) $e->rpc : '';
-        $haystack = strtoupper($rpc . ' ' . $e->getMessage());
-        $codes = [
-            'AUTH_KEY_UNREGISTERED',
-            'AUTH_KEY_INVALID',
-            'AUTH_KEY_DUPLICATED',
-            'AUTH_KEY_PERM_EMPTY',
-            'SESSION_REVOKED',
-            'SESSION_EXPIRED',
-            'SESSION_PASSWORD_NEEDED',
-            'USER_DEACTIVATED',
-            'USER_DEACTIVATED_BAN',
-            'PHONE_NUMBER_BANNED',
-            'UNAUTHORIZED',
-            'NOT AUTHORIZED',
-            'NOT LOGGED IN',
-            'THIS SESSION WAS LOGGED OUT',
-            'SAVED SESSION IS NOT AUTHORIZED',
-        ];
-
-        foreach ($codes as $code) {
-            if (str_contains($haystack, $code)) {
-                return true;
-            }
-        }
-
-        return false;
+        return TelegramErrorClassifier::classifyThrowable($e)['is_session_dead'];
     }
 }

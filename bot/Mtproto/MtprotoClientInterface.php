@@ -72,6 +72,7 @@ interface MtprotoClientInterface
      * @param string|string[] $sessionPaths Ordered list of session paths (primary first) or single session path
      * @param array<int, int|string|array{user_id?: int|string|null, access_hash?: int|string|null, username?: ?string, is_bot?: bool}> $memberRefs
      * @param callable(array{
+     *   processed: int,
      *   added: int,
      *   total: int,
      *   flood: int,

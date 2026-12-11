@@ -192,19 +192,21 @@ final class AccountRepository
         $effectiveInterval = max(1, $intervalSeconds > 1 ? $intervalSeconds - 1 : $intervalSeconds);
         $cutoff = $ts - $effectiveInterval;
 
-        $stmt = $this->db->pdo()->prepare(
-            'UPDATE accounts
-             SET last_checked_at = :now
-             WHERE user_id = :user_id AND phone = :phone AND last_checked_at <= :cutoff'
-        );
-        $stmt->execute([
-            ':now' => $ts,
-            ':user_id' => $userId,
-            ':phone' => $phone,
-            ':cutoff' => $cutoff,
-        ]);
+        return $this->db->run(static function (\PDO $pdo) use ($ts, $userId, $phone, $cutoff): bool {
+            $stmt = $pdo->prepare(
+                'UPDATE accounts
+                 SET last_checked_at = :now
+                 WHERE user_id = :user_id AND phone = :phone AND last_checked_at <= :cutoff'
+            );
+            $stmt->execute([
+                ':now' => $ts,
+                ':user_id' => $userId,
+                ':phone' => $phone,
+                ':cutoff' => $cutoff,
+            ]);
 
-        return $stmt->rowCount() === 1;
+            return $stmt->rowCount() === 1;
+        });
     }
 
     public function updateAccountSessionStatus(
@@ -240,8 +242,10 @@ final class AccountRepository
         }
 
         $sql = 'UPDATE accounts SET ' . implode(', ', $fields) . ' WHERE user_id = :user_id AND phone = :phone';
-        $stmt = $this->db->pdo()->prepare($sql);
-        $stmt->execute($params);
+        $this->db->run(static function (\PDO $pdo) use ($sql, $params): void {
+            $stmt = $pdo->prepare($sql);
+            $stmt->execute($params);
+        });
     }
 
     /**
@@ -251,34 +255,36 @@ final class AccountRepository
     public function claimLogoutNotification(int $userId, string $phone, int $checkedAt): bool
     {
         $phone = self::sanitizePhone($phone);
-        $stmt = $this->db->pdo()->prepare(
-            "UPDATE accounts
-             SET status = 'logged_out', notified_logout = 1, last_checked_at = :last_checked_at
-             WHERE user_id = :user_id AND phone = :phone AND notified_logout = 0"
-        );
-        $stmt->execute([
-            ':last_checked_at' => $checkedAt,
-            ':user_id' => $userId,
-            ':phone' => $phone,
-        ]);
+        return $this->db->run(static function (\PDO $pdo) use ($checkedAt, $userId, $phone): bool {
+            $stmt = $pdo->prepare(
+                "UPDATE accounts
+                 SET status = 'logged_out', notified_logout = 1, last_checked_at = :last_checked_at
+                 WHERE user_id = :user_id AND phone = :phone AND notified_logout = 0"
+            );
+            $stmt->execute([
+                ':last_checked_at' => $checkedAt,
+                ':user_id' => $userId,
+                ':phone' => $phone,
+            ]);
 
-        if ($stmt->rowCount() === 1) {
-            return true;
-        }
+            if ($stmt->rowCount() === 1) {
+                return true;
+            }
 
-        // Still ensure status and last_checked_at stay current if already notified earlier.
-        $touch = $this->db->pdo()->prepare(
-            "UPDATE accounts
-             SET status = 'logged_out', last_checked_at = :last_checked_at
-             WHERE user_id = :user_id AND phone = :phone"
-        );
-        $touch->execute([
-            ':last_checked_at' => $checkedAt,
-            ':user_id' => $userId,
-            ':phone' => $phone,
-        ]);
+            // Still ensure status and last_checked_at stay current if already notified earlier.
+            $touch = $pdo->prepare(
+                "UPDATE accounts
+                 SET status = 'logged_out', last_checked_at = :last_checked_at
+                 WHERE user_id = :user_id AND phone = :phone"
+            );
+            $touch->execute([
+                ':last_checked_at' => $checkedAt,
+                ':user_id' => $userId,
+                ':phone' => $phone,
+            ]);
 
-        return false;
+            return false;
+        });
     }
 
     public function isUserMonitorEnabled(int $userId): bool
@@ -364,19 +370,21 @@ final class AccountRepository
         $sessionKey = $this->sessionKey($meta['user_id'], $meta['phone']);
         $now = gmdate('c');
 
-        $stmt = $this->db->pdo()->prepare(
-            'INSERT INTO mtproto_sessions (session_key, user_id, phone, encrypted_payload, updated_at)
-             VALUES (:session_key, :user_id, :phone, :encrypted_payload, :updated_at)
-             ON DUPLICATE KEY UPDATE encrypted_payload = VALUES(encrypted_payload),
-             updated_at = VALUES(updated_at)'
-        );
-        $stmt->execute([
-            ':session_key' => $sessionKey,
-            ':user_id' => $meta['user_id'],
-            ':phone' => $meta['phone'],
-            ':encrypted_payload' => $encrypted,
-            ':updated_at' => $now,
-        ]);
+        $this->db->run(static function (\PDO $pdo) use ($sessionKey, $meta, $encrypted, $now): void {
+            $stmt = $pdo->prepare(
+                'INSERT INTO mtproto_sessions (session_key, user_id, phone, encrypted_payload, updated_at)
+                 VALUES (:session_key, :user_id, :phone, :encrypted_payload, :updated_at)
+                 ON DUPLICATE KEY UPDATE encrypted_payload = VALUES(encrypted_payload),
+                 updated_at = VALUES(updated_at)'
+            );
+            $stmt->execute([
+                ':session_key' => $sessionKey,
+                ':user_id' => $meta['user_id'],
+                ':phone' => $meta['phone'],
+                ':encrypted_payload' => $encrypted,
+                ':updated_at' => $now,
+            ]);
+        });
     }
 
     /**
@@ -399,11 +407,14 @@ final class AccountRepository
             return;
         }
 
-        $stmt = $this->db->pdo()->prepare(
-            'SELECT encrypted_payload FROM mtproto_sessions WHERE session_key = :session_key'
-        );
-        $stmt->execute([':session_key' => $this->sessionKey($meta['user_id'], $meta['phone'])]);
-        $encrypted = $stmt->fetchColumn();
+        $sessionKey = $this->sessionKey($meta['user_id'], $meta['phone']);
+        $encrypted = $this->db->run(static function (\PDO $pdo) use ($sessionKey): mixed {
+            $stmt = $pdo->prepare(
+                'SELECT encrypted_payload FROM mtproto_sessions WHERE session_key = :session_key'
+            );
+            $stmt->execute([':session_key' => $sessionKey]);
+            return $stmt->fetchColumn();
+        });
 
         if (!is_string($encrypted) || $encrypted === '') {
             return;

@@ -352,38 +352,46 @@ final class UserFlowHandler
             };
             $ctrl = $this->state->setJobControlState($jobId, $userId, $nextState);
             if ($ctrl !== null && $messageId > 0) {
+                $processed = (int) ($ctrl['processed'] ?? $ctrl['added'] ?? 0);
                 $added = (int) ($ctrl['added'] ?? 0);
                 $total = (int) ($ctrl['total'] ?? 0);
                 $flood = (int) ($ctrl['flood'] ?? 0);
                 $errors = (int) ($ctrl['errors'] ?? 0);
+                $countdown = (int) ($ctrl['countdown'] ?? 0);
+                $delaySeconds = (int) ($ctrl['delay'] ?? 0);
+                $params = [
+                    'processed' => $processed,
+                    'added' => $added,
+                    'total' => $total,
+                    'flood' => $flood,
+                    'errors' => $errors,
+                ];
+
                 if ($nextState === 'stopped') {
-                    $text = $this->translator->get('add_counter_stopped', $lang, [
-                        'added' => $added,
-                        'total' => $total,
-                        'flood' => $flood,
-                        'errors' => $errors,
-                    ]);
+                    $text = $this->translator->get('add_counter_stopped', $lang, $params);
                     $markup = InlineKeyboard::make([
                         [InlineKeyboard::button($this->translator->get('btn_main_menu', $lang), 'menu:home')],
                     ]);
                 } elseif ($nextState === 'paused') {
-                    $text = $this->translator->get('add_counter_paused', $lang, [
-                        'added' => $added,
-                        'total' => $total,
-                        'flood' => $flood,
-                        'errors' => $errors,
-                    ]);
+                    $text = $this->translator->get('add_counter_paused', $lang, $params);
+                    if ($countdown > 0 && $delaySeconds > 0) {
+                        $text .= $this->translator->get('add_counter_countdown_line', $lang, [
+                            'countdown' => $countdown,
+                            'delay' => $delaySeconds,
+                        ]);
+                    }
                     $markup = InlineKeyboard::make([[
                         InlineKeyboard::button($this->translator->get('btn_resume', $lang), 'add_ctrl:resume:' . $jobId),
                         InlineKeyboard::button($this->translator->get('btn_stop', $lang), 'add_ctrl:stop:' . $jobId),
                     ]]);
                 } else {
-                    $text = $this->translator->get('add_counter_running', $lang, [
-                        'added' => $added,
-                        'total' => $total,
-                        'flood' => $flood,
-                        'errors' => $errors,
-                    ]);
+                    $text = $this->translator->get('add_counter_running', $lang, $params);
+                    if ($countdown > 0 && $delaySeconds > 0) {
+                        $text .= $this->translator->get('add_counter_countdown_line', $lang, [
+                            'countdown' => $countdown,
+                            'delay' => $delaySeconds,
+                        ]);
+                    }
                     $markup = InlineKeyboard::make([[
                         InlineKeyboard::button($this->translator->get('btn_pause', $lang), 'add_ctrl:pause:' . $jobId),
                         InlineKeyboard::button($this->translator->get('btn_stop', $lang), 'add_ctrl:stop:' . $jobId),
@@ -1009,6 +1017,7 @@ final class UserFlowHandler
                     $chatId,
                     null,
                     $this->translator->get('add_counter_running', $lang, [
+                        'processed' => 0,
                         'added' => 0,
                         'total' => count($memberRefs),
                         'flood' => 0,

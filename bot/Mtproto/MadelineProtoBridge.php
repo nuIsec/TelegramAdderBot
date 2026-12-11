@@ -28,10 +28,15 @@ final class MadelineProtoBridge implements MtprotoClientInterface
     private const ROTATE_AFTER_ADDS = 5;
     private const MULTI_ACCOUNT_PER_ACCOUNT_CAP = 50;
 
+    private readonly PeerResolutionHelper $peerHelper;
+    private readonly ContactInvitePipeline $contactPipeline;
+
     public function __construct(
         private readonly Config $config,
         private readonly ?AccountRepository $accounts = null,
     ) {
+        $this->peerHelper = new PeerResolutionHelper();
+        $this->contactPipeline = new ContactInvitePipeline();
     }
 
     public function isAvailable(): bool
@@ -112,8 +117,8 @@ final class MadelineProtoBridge implements MtprotoClientInterface
             throw new RuntimeException('API_ID and API_HASH must be configured in .env.');
         }
 
-        $this->accounts?->restoreSessionByPath($sessionPath);
-        if (!$this->hasLocalSessionArtifacts($sessionPath)) {
+        SessionRecoveryHelper::prepareBeforeStart($sessionPath, true, $this->accounts);
+        if (!SessionRecoveryHelper::hasLocalSessionArtifacts($sessionPath)) {
             return [
                 'authorized' => false,
                 'label' => '',
@@ -196,7 +201,7 @@ final class MadelineProtoBridge implements MtprotoClientInterface
         try {
             if ($this->isAvailable() && $this->config->hasMtprotoCredentials()) {
                 $this->accounts?->restoreSessionByPath($sessionPath);
-                if ($this->hasLocalSessionArtifacts($sessionPath)) {
+                if (SessionRecoveryHelper::hasLocalSessionArtifacts($sessionPath)) {
                     $api = $this->createClient($sessionPath, false);
                     if ($api->getAuthorization() === API::LOGGED_IN) {
                         $api->auth->logOut();
@@ -218,7 +223,7 @@ final class MadelineProtoBridge implements MtprotoClientInterface
     public function extractMembers(string $sessionPath, string $target, callable $onProgress): array
     {
         $api = $this->openAuthorizedClient($sessionPath);
-        $peer = $this->resolveTargetPeer($api, $target);
+        $peer = $this->peerHelper->resolveTargetPeer($api, $target);
         try {
             $info = $api->getInfo($peer);
         } catch (Throwable $e) {
@@ -245,7 +250,7 @@ final class MadelineProtoBridge implements MtprotoClientInterface
         }
         $groupId = (string) ($info['bot_api_id'] ?? $chatMeta['id'] ?? '');
         if ($groupId === '' && $chatMeta !== []) {
-            $groupId = (string) $this->normalizeChatPeer($chatMeta);
+            $groupId = (string) $this->peerHelper->normalizeChatPeer($chatMeta);
         }
 
         $onProgress(0, 0, 0);
@@ -280,7 +285,7 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                         hash: 0,
                     );
                 } catch (RPCErrorException $e) {
-                    if ($this->isHiddenMembersError($e->rpc)) {
+                    if (TelegramErrorClassifier::isHiddenMembersError((string) $e->rpc)) {
                         $participantsRestricted = true;
                         break;
                     }
@@ -380,7 +385,7 @@ final class MadelineProtoBridge implements MtprotoClientInterface
 
             return $participants !== [];
         } catch (RPCErrorException $e) {
-            if ($this->isHiddenMembersError($e->rpc)) {
+            if (TelegramErrorClassifier::isHiddenMembersError((string) $e->rpc)) {
                 return false;
             }
             throw $e;
@@ -412,6 +417,7 @@ final class MadelineProtoBridge implements MtprotoClientInterface
         }
 
         $total = count($targets);
+        $processed = 0;
         $added = 0;
         $alreadyIn = 0;
         $privacyRestricted = 0;
@@ -441,6 +447,7 @@ final class MadelineProtoBridge implements MtprotoClientInterface
 
         $emitProgress = static function (int $countdown, string $activePhone = '') use (
             $onProgress,
+            &$processed,
             &$added,
             $total,
             &$flood,
@@ -450,6 +457,7 @@ final class MadelineProtoBridge implements MtprotoClientInterface
             $delaySeconds
         ): void {
             $onProgress([
+                'processed' => $processed,
                 'added' => $added,
                 'total' => $total,
                 'flood' => $flood,
@@ -471,7 +479,7 @@ final class MadelineProtoBridge implements MtprotoClientInterface
 
             try {
                 $api = $this->openAuthorizedClient($ctx['session_path']);
-                $peer = $this->resolveTargetPeer($api, $target);
+                $peer = $this->peerHelper->resolveTargetPeer($api, $target);
                 try {
                     $info = $api->getInfo($peer);
                 } catch (Throwable $e) {
@@ -494,10 +502,11 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                 $ctx['chat_id'] = abs((int) ($info['Chat']['id'] ?? $info['chat_id'] ?? $info['bot_api_id'] ?? 0));
                 return true;
             } catch (Throwable $e) {
-                $errCode = $this->extractRpcOrMessage($e);
+                $classified = TelegramErrorClassifier::classifyThrowable($e);
+                $errCode = $classified['code'];
                 $ctx['active'] = false;
                 $ctx['error'] = $errCode;
-                if ($this->isSessionDeadError($errCode)) {
+                if ($classified['is_session_dead']) {
                     $loggedOutSessions[] = $ctx['session_path'];
                 }
                 error_log(sprintf(
@@ -535,16 +544,18 @@ final class MadelineProtoBridge implements MtprotoClientInterface
         $addsSinceSwitch = 0;
 
         foreach ($targets as $index => $rawRef) {
-            if ($this->waitWhilePaused($controlChecker) === 'stopped') {
+            $resumeNotice = static fn(bool $isNowPaused) => $emitProgress(0, (string) ($accountContexts[$accountIdx]['phone'] ?? ''));
+            if ($this->waitWhilePaused($controlChecker, $resumeNotice) === 'stopped') {
                 $stoppedReason = 'USER_STOPPED';
                 break;
             }
 
             $rpcInvoked = false;
             $retriedAccounts = 0;
+            $memberMeta = PeerResolutionHelper::extractMemberMetadata($rawRef);
 
             while (true) {
-                if ($this->waitWhilePaused($controlChecker) === 'stopped') {
+                if ($this->waitWhilePaused($controlChecker, $resumeNotice) === 'stopped') {
                     $stoppedReason = 'USER_STOPPED';
                     break 2;
                 }
@@ -568,19 +579,13 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                 $chatId = (int) $ctx['chat_id'];
                 $activePhone = (string) $ctx['phone'];
 
-                // Ensure valid InputUser on this account (cross-account fallback uses local peer/dialogs/username)
-                $inputUser = $this->resolveInputUser($api, $rawRef);
-                if ($inputUser === null && !$ctx['dialogs_warmed']) {
-                    try {
-                        $api->getDialogs();
-                        $ctx['dialogs_warmed'] = true;
-                        $inputUser = $this->resolveInputUser($api, $rawRef);
-                    } catch (Throwable $e) {
-                        $ctx['dialogs_warmed'] = true;
-                    }
-                }
+                $dialogsWarmed = (bool) $ctx['dialogs_warmed'];
+                $inputUser = $this->peerHelper->resolveInputUser($api, $rawRef, $dialogsWarmed);
+                $ctx['dialogs_warmed'] = $dialogsWarmed;
+
                 if ($inputUser === null) {
                     $failed++;
+                    $processed++;
                     error_log(sprintf(
                         '[TelegramAdderBot:add_unresolved_user] phone=%s ref=%s',
                         $activePhone,
@@ -590,16 +595,13 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                     break;
                 }
 
-                $uid = is_array($rawRef) && isset($rawRef['user_id']) && $rawRef['user_id'] !== ''
-                    ? (int) $rawRef['user_id']
-                    : ((is_int($rawRef) || (is_string($rawRef) && preg_match('/^\d+$/', trim($rawRef)))) ? (int) $rawRef : null);
-                $fallbackUsername = $this->extractUsernameRef($rawRef);
                 $retriedLocalPeer = false;
                 $retriedWithUsername = false;
                 $attempt = 0;
 
                 while (true) {
-                    if ($this->waitWhilePaused($controlChecker) === 'stopped') {
+                    $innerResumeNotice = static fn(bool $isNowPaused) => $emitProgress(0, $activePhone);
+                    if ($this->waitWhilePaused($controlChecker, $innerResumeNotice) === 'stopped') {
                         $stoppedReason = 'USER_STOPPED';
                         break 3;
                     }
@@ -607,31 +609,25 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                     $attempt++;
                     $rpcInvoked = true;
                     try {
-                        if (in_array($type, ['supergroup', 'channel'], true) || $type === '') {
-                            $inviteRes = $api->channels->inviteToChannel(
-                                channel: $peer,
-                                users: [$inputUser],
-                            );
-                        } else {
-                            $inviteRes = $api->messages->addChatUser(
-                                chat_id: $chatId,
-                                user_id: $inputUser,
-                                fwd_limit: 50,
-                            );
-                        }
+                        $pipelineResult = $this->contactPipeline->execute(
+                            $api,
+                            $peer,
+                            $type,
+                            $chatId,
+                            $inputUser,
+                            $memberMeta,
+                            $activePhone
+                        );
 
-                        // Modern Telegram MTProto layers return `missing_invitees` inside
-                        // `messages.InvitedUsers` when privacy/mutual-contact settings block direct add.
-                        $missingInvitees = is_array($inviteRes['missing_invitees'] ?? null)
-                            ? $inviteRes['missing_invitees']
-                            : [];
-                        if ($missingInvitees !== []) {
+                        if ($pipelineResult['outcome'] === 'privacy_restricted') {
                             $privacyRestricted++;
+                            $processed++;
                             $emitProgress(0, $activePhone);
                             break 2;
                         }
 
                         $added++;
+                        $processed++;
                         $ctx['added_count']++;
                         $addsSinceSwitch++;
                         $emitProgress(0, $activePhone);
@@ -656,39 +652,26 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                         }
 
                         break 2;
-                    } catch (RPCErrorException $e) {
-                        $rpc = (string) $e->rpc;
+                    } catch (Throwable $e) {
+                        $classified = TelegramErrorClassifier::classifyThrowable($e);
+                        $rpc = $classified['code'];
+                        $bucket = $classified['bucket'];
 
-                        if (str_contains($rpc, 'USER_ALREADY_PARTICIPANT')) {
+                        if ($bucket === 'already_in') {
                             $alreadyIn++;
+                            $processed++;
                             $emitProgress(0, $activePhone);
                             break 2;
                         }
 
-                        if (
-                            str_contains($rpc, 'USER_PRIVACY_RESTRICTED')
-                            || str_contains($rpc, 'USER_NOT_MUTUAL_CONTACT')
-                        ) {
+                        if ($bucket === 'privacy_restricted') {
                             $privacyRestricted++;
+                            $processed++;
                             $emitProgress(0, $activePhone);
                             break 2;
                         }
 
-                        if (
-                            str_contains($rpc, 'USER_CHANNELS_TOO_MUCH')
-                            || str_contains($rpc, 'USER_KICKED')
-                            || str_contains($rpc, 'INPUT_USER_DEACTIVATED')
-                            || str_contains($rpc, 'USER_IS_BOT')
-                            || str_contains($rpc, 'USERNAME_NOT_OCCUPIED')
-                            || str_contains($rpc, 'USERNAME_INVALID')
-                        ) {
-                            $failed++;
-                            error_log(sprintf('[TelegramAdderBot:add_skip] phone=%s rpc=%s', $activePhone, $rpc));
-                            $emitProgress(0, $activePhone);
-                            break 2;
-                        }
-
-                        if (str_contains($rpc, 'PEER_FLOOD')) {
+                        if (str_contains(strtoupper($rpc), 'PEER_FLOOD')) {
                             $flood++;
                             $ctx['active'] = false;
                             $ctx['error'] = 'PEER_FLOOD';
@@ -700,19 +683,19 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                                 $accountIdx = $next;
                                 $addsSinceSwitch = 0;
                                 $retriedAccounts++;
-                                break; // Re-run outer account loop on next account for same target
+                                break; // Retry same target on next account
                             }
 
                             $stoppedReason = 'PEER_FLOOD';
                             break 3;
                         }
 
-                        if (preg_match('/FLOOD_WAIT_(\d+)/', $rpc, $m)) {
-                            $wait = (int) $m[1];
+                        $wait = $classified['flood_wait_seconds'];
+                        if ($wait > 0 || str_contains(strtoupper($rpc), 'FLOOD_WAIT')) {
+                            $wait = max(1, $wait);
                             $flood++;
                             $emitProgress(0, $activePhone);
 
-                            // If multiple active accounts exist and wait > 3s, rotate immediately to next account
                             if ($countActiveAccounts() > 1 && $wait > 3 && $retriedAccounts < $poolSize) {
                                 $ctx['active'] = false;
                                 $ctx['error'] = 'FLOOD_WAIT_' . $wait;
@@ -744,14 +727,30 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                             break 3;
                         }
 
-                        if ($this->isAccountFatalAddError($rpc)) {
+                        if ($classified['is_peer_resolvable_retry']) {
+                            $dialogsFlag = (bool) $ctx['dialogs_warmed'];
+                            $rescued = $this->peerHelper->rescuePeerAfterInvalidError(
+                                $api,
+                                $rawRef,
+                                $dialogsFlag,
+                                $retriedLocalPeer,
+                                $retriedWithUsername
+                            );
+                            $ctx['dialogs_warmed'] = $dialogsFlag;
+                            if ($rescued !== null) {
+                                $inputUser = $rescued;
+                                continue;
+                            }
+                        }
+
+                        if ($classified['is_account_fatal'] || ($classified['is_connection_error'] && !($e instanceof RPCErrorException))) {
                             $ctx['active'] = false;
                             $ctx['error'] = $rpc;
-                            if ($this->isSessionDeadError($rpc)) {
+                            if ($classified['is_session_dead']) {
                                 $loggedOutSessions[] = $ctx['session_path'];
                             }
                             error_log(sprintf(
-                                '[TelegramAdderBot:add_account_failover] phone=%s target=%s rpc=%s',
+                                '[TelegramAdderBot:add_account_failover] phone=%s target=%s err=%s',
                                 $activePhone,
                                 $target,
                                 $rpc
@@ -762,70 +761,22 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                                 $accountIdx = $next;
                                 $addsSinceSwitch = 0;
                                 $retriedAccounts++;
-                                break; // Retry same target on next active account
+                                break;
                             }
 
+                            if (!$e instanceof RPCErrorException && $bucket === 'transient_retry') {
+                                $failed++;
+                                $processed++;
+                            }
                             $stoppedReason = $rpc;
                             break 3;
                         }
 
-                        if (str_contains($rpc, 'USER_ID_INVALID') || str_contains($rpc, 'PEER_ID_INVALID')) {
-                            // Cross-account access_hash rescue 1: resolve via THIS account's own peer DB / getInfo
-                            if (!$retriedLocalPeer && $uid !== null && $uid > 0) {
-                                $retriedLocalPeer = true;
-                                if (!$ctx['dialogs_warmed']) {
-                                    try {
-                                        $api->getDialogs();
-                                    } catch (Throwable $ignored) {
-                                    }
-                                    $ctx['dialogs_warmed'] = true;
-                                }
-                                $localPeer = $this->resolveUserIdViaLocalPeer($api, $uid);
-                                if ($localPeer !== null) {
-                                    $inputUser = $localPeer;
-                                    continue;
-                                }
-                            }
-                            // Cross-account access_hash rescue 2: resolve @username live via contacts->resolveUsername
-                            if (!$retriedWithUsername && $fallbackUsername !== null) {
-                                $retriedWithUsername = true;
-                                $resolvedByName = $this->resolveUsernameOnly($api, $fallbackUsername);
-                                if ($resolvedByName !== null) {
-                                    $inputUser = $resolvedByName;
-                                    continue;
-                                }
-                            }
-                        }
-
                         $failed++;
-                        error_log(sprintf('[TelegramAdderBot:add_rpc_skip] phone=%s rpc=%s', $activePhone, $rpc));
+                        $processed++;
+                        error_log(sprintf('[TelegramAdderBot:add_rpc_skip] phone=%s err=%s', $activePhone, $rpc));
                         $emitProgress(0, $activePhone);
                         break 2;
-                    } catch (Throwable $e) {
-                        $errCode = $this->extractRpcOrMessage($e);
-                        $ctx['active'] = false;
-                        $ctx['error'] = $errCode;
-                        if ($this->isSessionDeadError($errCode)) {
-                            $loggedOutSessions[] = $ctx['session_path'];
-                        }
-                        error_log(sprintf(
-                            '[TelegramAdderBot:add_exception_failover] phone=%s target=%s err=%s',
-                            $activePhone,
-                            $target,
-                            $errCode
-                        ));
-
-                        $next = $findNextActiveIndex($accountIdx);
-                        if ($next !== null && $retriedAccounts < $poolSize) {
-                            $accountIdx = $next;
-                            $addsSinceSwitch = 0;
-                            $retriedAccounts++;
-                            break;
-                        }
-
-                        $failed++;
-                        $stoppedReason = $errCode;
-                        break 3;
                     }
                 }
             }
@@ -1084,135 +1035,6 @@ final class MadelineProtoBridge implements MtprotoClientInterface
         }
     }
 
-    /**
-     * Resolves a target member record (user_id + access_hash or @username) into an MTProto InputUser.
-     * Mirrors bd71zone.py resolve_peer(int(user_id)) & main.py InputPeerUser(user_id, access_hash).
-     */
-    private function resolveInputUser(API $api, mixed $rawRef): mixed
-    {
-        $uid = null;
-        $accessHash = '';
-        $username = null;
-
-        if (is_array($rawRef)) {
-            if (isset($rawRef['user_id']) && $rawRef['user_id'] !== null && $rawRef['user_id'] !== '') {
-                $uid = (int) $rawRef['user_id'];
-            }
-            if (isset($rawRef['access_hash']) && $rawRef['access_hash'] !== null) {
-                $accessHash = trim((string) $rawRef['access_hash']);
-            }
-            if (!empty($rawRef['username'])) {
-                $username = '@' . ltrim((string) $rawRef['username'], '@');
-            }
-        } elseif (is_int($rawRef) || (is_string($rawRef) && preg_match('/^\d+$/', trim($rawRef)))) {
-            $uid = (int) $rawRef;
-        } elseif (is_string($rawRef) && trim($rawRef) !== '') {
-            $username = '@' . ltrim(trim($rawRef), '@');
-        }
-
-        // Fast path: direct InputUser constructed from extracted user_id + access_hash
-        if ($uid !== null && $uid > 0 && $accessHash !== '' && preg_match('/^-?\d+$/', $accessHash) && $accessHash !== '0') {
-            return [
-                '_' => 'inputUser',
-                'user_id' => $uid,
-                'access_hash' => (int) $accessHash,
-            ];
-        }
-
-        // Fallback 1: resolve peer by user_id from MadelineProto peer cache / Telegram
-        if ($uid !== null && $uid > 0) {
-            $localPeer = $this->resolveUserIdViaLocalPeer($api, $uid);
-            if ($localPeer !== null) {
-                return $localPeer;
-            }
-        }
-
-        // Fallback 2: resolve via @username
-        if ($username !== null) {
-            return $this->resolveUsernameOnly($api, $username);
-        }
-
-        // Last resort if only numeric ID was provided
-        if ($uid !== null && $uid > 0) {
-            return $uid;
-        }
-
-        return null;
-    }
-
-    private function resolveUserIdViaLocalPeer(API $api, int $uid): mixed
-    {
-        try {
-            $userInfo = $api->getInfo($uid);
-            $resolvedHash = $userInfo['User']['access_hash'] ?? null;
-            if ($resolvedHash !== null && $resolvedHash !== '') {
-                return [
-                    '_' => 'inputUser',
-                    'user_id' => $uid,
-                    'access_hash' => (int) $resolvedHash,
-                ];
-            }
-        } catch (Throwable $e) {
-            // Fall through
-        }
-
-        return null;
-    }
-
-    private function extractUsernameRef(mixed $rawRef): ?string
-    {
-        if (is_array($rawRef) && !empty($rawRef['username'])) {
-            $clean = ltrim(trim((string) $rawRef['username']), '@');
-            return $clean !== '' ? '@' . $clean : null;
-        }
-        if (is_string($rawRef)) {
-            $clean = trim($rawRef);
-            if ($clean !== '' && !preg_match('/^\d+$/', $clean)) {
-                return '@' . ltrim($clean, '@');
-            }
-        }
-        return null;
-    }
-
-    private function resolveUsernameOnly(API $api, string $username): mixed
-    {
-        $clean = ltrim(trim($username), '@');
-        if ($clean === '') {
-            return null;
-        }
-
-        try {
-            $userInfo = $api->getInfo('@' . $clean);
-            $resolvedId = (int) ($userInfo['User']['id'] ?? 0);
-            $resolvedHash = $userInfo['User']['access_hash'] ?? null;
-            if ($resolvedId > 0 && $resolvedHash !== null && $resolvedHash !== '') {
-                return [
-                    '_' => 'inputUser',
-                    'user_id' => $resolvedId,
-                    'access_hash' => (int) $resolvedHash,
-                ];
-            }
-        } catch (Throwable $e) {
-            // Fall through to resolveUsername
-        }
-
-        try {
-            $resolved = $api->contacts->resolveUsername(username: $clean);
-            $users = is_array($resolved['users'] ?? null) ? $resolved['users'] : [];
-            if (is_array($users[0] ?? null) && !empty($users[0]['id']) && isset($users[0]['access_hash'])) {
-                return [
-                    '_' => 'inputUser',
-                    'user_id' => (int) $users[0]['id'],
-                    'access_hash' => (int) $users[0]['access_hash'],
-                ];
-            }
-        } catch (Throwable $e) {
-            // Return username string fallback below
-        }
-
-        return '@' . $clean;
-    }
-
     private function ensureJoinedTarget(API $api, mixed $peer): void
     {
         try {
@@ -1238,19 +1060,48 @@ final class MadelineProtoBridge implements MtprotoClientInterface
         }
     }
 
-    private function waitWhilePaused(?callable $controlChecker): string
+    /**
+     * Polls control state while paused without dropping countdown position or crashing on transient errors.
+     *
+     * @param (callable(bool): void)|null $onPauseTransition
+     */
+    private function waitWhilePaused(?callable $controlChecker, ?callable $onPauseTransition = null): string
     {
         if ($controlChecker === null) {
             return 'running';
         }
 
+        $wasPaused = false;
+        $checkerFailures = 0;
+
         while (true) {
-            $state = (string) $controlChecker();
+            try {
+                $state = (string) $controlChecker();
+                $checkerFailures = 0;
+            } catch (Throwable $e) {
+                $checkerFailures++;
+                error_log('[TelegramAdderBot:control_check_warn] ' . $e->getMessage());
+                if ($checkerFailures >= 5) {
+                    return 'running';
+                }
+                sleep(1);
+                continue;
+            }
+
             if ($state === 'stopped') {
                 return 'stopped';
             }
             if ($state !== 'paused') {
+                if ($wasPaused && $onPauseTransition !== null) {
+                    $onPauseTransition(false);
+                }
                 return 'running';
+            }
+            if (!$wasPaused) {
+                $wasPaused = true;
+                if ($onPauseTransition !== null) {
+                    $onPauseTransition(true);
+                }
             }
             sleep(1);
         }
@@ -1258,6 +1109,7 @@ final class MadelineProtoBridge implements MtprotoClientInterface
 
     /**
      * Sleeps $seconds while checking Pause/Stop every 1s and stepping live countdown 1..N.
+     * Preserves exact step across pause -> resume transitions.
      *
      * @param callable(int): void $onCountdown
      */
@@ -1268,67 +1120,25 @@ final class MadelineProtoBridge implements MtprotoClientInterface
         }
 
         for ($step = 1; $step <= $seconds; $step++) {
-            if ($this->waitWhilePaused($controlChecker) === 'stopped') {
+            $preStepNotice = static function (bool $isNowPaused) use ($onCountdown, $step): void {
+                $onCountdown($step > 1 ? $step - 1 : 0);
+            };
+            if ($this->waitWhilePaused($controlChecker, $preStepNotice) === 'stopped') {
                 return 'stopped';
             }
+
             $onCountdown($step);
             sleep(1);
-        }
 
-        return $this->waitWhilePaused($controlChecker);
-    }
-
-    private function isAccountFatalAddError(string $rpc): bool
-    {
-        $codes = [
-            'CHAT_ADMIN_REQUIRED',
-            'CHAT_ADMIN_INVITE_REQUIRED',
-            'CHAT_WRITE_FORBIDDEN',
-            'USER_BANNED_IN_CHANNEL',
-            'CHANNEL_PRIVATE',
-            'AUTH_KEY_',
-            'SESSION_',
-            'USER_DEACTIVATED',
-            'PHONE_NUMBER_BANNED',
-        ];
-        foreach ($codes as $code) {
-            if (str_contains($rpc, $code)) {
-                return true;
+            $postStepNotice = static function (bool $isNowPaused) use ($onCountdown, $step): void {
+                $onCountdown($step);
+            };
+            if ($this->waitWhilePaused($controlChecker, $postStepNotice) === 'stopped') {
+                return 'stopped';
             }
         }
-        return false;
-    }
 
-    private function isSessionDeadError(string $codeOrMessage): bool
-    {
-        $upper = strtoupper($codeOrMessage);
-        $codes = [
-            'AUTH_KEY_',
-            'SESSION_REVOKED',
-            'SESSION_EXPIRED',
-            'SESSION_PASSWORD_NEEDED',
-            'USER_DEACTIVATED',
-            'PHONE_NUMBER_BANNED',
-            'SAVED SESSION IS NOT AUTHORIZED',
-        ];
-        foreach ($codes as $code) {
-            if (str_contains($upper, $code)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private function extractRpcOrMessage(Throwable $e): string
-    {
-        if ($e instanceof RPCErrorException) {
-            return (string) $e->rpc;
-        }
-        $msg = trim($e->getMessage());
-        if (preg_match('/\b([A-Z][A-Z0-9_]{3,})\b/', $msg, $m)) {
-            return $m[1];
-        }
-        return $msg !== '' ? mb_substr($msg, 0, 120, 'UTF-8') : get_class($e);
+        return 'running';
     }
 
     /** @param array<int, array<string, mixed>> $accountContexts */
@@ -1374,20 +1184,6 @@ final class MadelineProtoBridge implements MtprotoClientInterface
         };
     }
 
-    private function isHiddenMembersError(string $rpc): bool
-    {
-        return str_contains($rpc, 'CHAT_ADMIN_REQUIRED')
-            || str_contains($rpc, 'CHANNEL_INVALID')
-            || str_contains($rpc, 'USER_NOT_PARTICIPANT');
-    }
-
-    private function hasLocalSessionArtifacts(string $sessionPath): bool
-    {
-        return file_exists($sessionPath)
-            || file_exists($sessionPath . '.safe.php')
-            || file_exists($sessionPath . '.lightState.php');
-    }
-
     private function createClient(string $sessionPath, bool $restoreFromDb = true): API
     {
         if (!$this->isAvailable()) {
@@ -1402,9 +1198,7 @@ final class MadelineProtoBridge implements MtprotoClientInterface
             @mkdir($parent, 0700, true);
         }
 
-        if ($restoreFromDb) {
-            $this->accounts?->restoreSessionByPath($sessionPath);
-        }
+        SessionRecoveryHelper::prepareBeforeStart($sessionPath, $restoreFromDb, $this->accounts);
 
         $settings = new Settings();
         $settings->setAppInfo(
@@ -1426,7 +1220,12 @@ final class MadelineProtoBridge implements MtprotoClientInterface
         }
         $settings->getLogger()->setLevel(Logger::ERROR);
 
-        return new API($sessionPath, $settings);
+        return SessionRecoveryHelper::createWithRecovery(
+            $sessionPath,
+            $restoreFromDb,
+            $this->accounts,
+            static fn(): API => new API($sessionPath, $settings)
+        );
     }
 
     private function purgeLocalSession(string $sessionPath): void
@@ -1491,65 +1290,6 @@ final class MadelineProtoBridge implements MtprotoClientInterface
             throw new RuntimeException('Saved session is not authorized. Please log in again using Add Account.');
         }
         return $api;
-    }
-
-    /**
-     * Resolves @username, t.me/telegram.me link, invite link, or numeric ID.
-     */
-    private function resolveTargetPeer(API $api, string $target): mixed
-    {
-        $clean = trim($target);
-        if ($clean === '') {
-            throw new RuntimeException('Target group or channel cannot be empty.');
-        }
-
-        if (
-            preg_match('#^(?:https?://)?(?:t|telegram)\.me/\+([A-Za-z0-9_-]+)/?$#i', $clean, $m)
-            || preg_match('#^(?:https?://)?(?:t|telegram)\.me/joinchat/([A-Za-z0-9_-]+)/?$#i', $clean, $m)
-        ) {
-            $hash = $m[1];
-            try {
-                $updates = $api->messages->importChatInvite(hash: $hash);
-                $chats = $updates['chats'] ?? [];
-                if (is_array($chats[0] ?? null) && isset($chats[0]['id'])) {
-                    return $this->normalizeChatPeer($chats[0]);
-                }
-            } catch (RPCErrorException $e) {
-                if (!str_contains($e->rpc, 'USER_ALREADY_PARTICIPANT')) {
-                    throw new RuntimeException($e->getMessage(), 0, $e);
-                }
-                $checked = $api->messages->checkChatInvite(hash: $hash);
-                if (is_array($checked['chat'] ?? null) && isset($checked['chat']['id'])) {
-                    return $this->normalizeChatPeer($checked['chat']);
-                }
-            }
-        }
-
-        if (preg_match('#^(?:https?://)?(?:t|telegram)\.me/([A-Za-z0-9_]{3,})/?(?:\?.*)?$#i', $clean, $m)) {
-            $clean = '@' . $m[1];
-        } elseif (!str_starts_with($clean, '@') && preg_match('/^[A-Za-z][A-Za-z0-9_]{2,}$/', $clean)) {
-            $clean = '@' . $clean;
-        }
-
-        if (preg_match('/^-?\d+$/', $clean)) {
-            return (int) $clean;
-        }
-
-        return $clean;
-    }
-
-    /** @param array<string, mixed> $chat */
-    private function normalizeChatPeer(array $chat): mixed
-    {
-        $id = (int) ($chat['id'] ?? 0);
-        if ($id <= 0) {
-            return $chat;
-        }
-        $ctor = (string) ($chat['_'] ?? '');
-        if ($ctor === 'channel' || isset($chat['access_hash'])) {
-            return (int) ('-100' . $id);
-        }
-        return -$id;
     }
 
     /** @return array{status: string, label: string, username: ?string} */

@@ -400,6 +400,7 @@ final class BackgroundJobService
 
             $total = count($memberRefs);
             $counterText = $this->translator->get('add_counter_running', $lang, [
+                'processed' => 0,
                 'added' => 0,
                 'total' => $total,
                 'flood' => 0,
@@ -413,10 +414,12 @@ final class BackgroundJobService
                 $this->state->addTrackedBotMessage($chatId, $messageId);
             }
 
-            $this->state->initJobControl($jobId, $userId, $chatId, $messageId, $total, $lang);
+            $this->state->initJobControl($jobId, $userId, $chatId, $messageId, $total, $lang, $delay);
 
-            $lastSavedStatsKey = '0:' . $total . ':0:0';
+            $lastSavedStatsKey = '0:0:' . $total . ':0:0:0:' . $delay;
             $lastRenderedKey = 'running|' . $counterText;
+            $lastResumeNonce = 0;
+            $lastCtrlState = 'running';
             $editBackoffUntil = 0;
 
             $result = $this->mtproto->addMembers(
@@ -431,8 +434,11 @@ final class BackgroundJobService
                     $lang,
                     &$lastSavedStatsKey,
                     &$lastRenderedKey,
+                    &$lastResumeNonce,
+                    &$lastCtrlState,
                     &$editBackoffUntil
                 ): void {
+                    $processed = (int) ($progress['processed'] ?? $progress['added'] ?? 0);
                     $added = (int) ($progress['added'] ?? 0);
                     $totalCount = (int) ($progress['total'] ?? 0);
                     $floodCount = (int) ($progress['flood'] ?? 0);
@@ -440,10 +446,19 @@ final class BackgroundJobService
                     $countdown = (int) ($progress['countdown'] ?? 0);
                     $delaySeconds = (int) ($progress['delay'] ?? 0);
 
-                    $statsKey = $added . ':' . $totalCount . ':' . $floodCount . ':' . $errorCount;
+                    $statsKey = $processed . ':' . $added . ':' . $totalCount . ':' . $floodCount . ':' . $errorCount . ':' . $countdown . ':' . $delaySeconds;
                     if ($statsKey !== $lastSavedStatsKey) {
                         $lastSavedStatsKey = $statsKey;
-                        $this->state->updateJobControlProgress($jobId, $added, $totalCount, $floodCount, $errorCount);
+                        $this->state->updateJobControlProgress(
+                            $jobId,
+                            $added,
+                            $totalCount,
+                            $floodCount,
+                            $errorCount,
+                            $processed,
+                            $countdown,
+                            $delaySeconds
+                        );
                     }
 
                     if ($messageId <= 0) {
@@ -455,19 +470,27 @@ final class BackgroundJobService
                     if ($ctrlState === 'stopped') {
                         return;
                     }
+                    $resumeNonce = (int) ($ctrl['resume_nonce'] ?? 0);
+                    if ($resumeNonce !== $lastResumeNonce || $ctrlState !== $lastCtrlState) {
+                        $lastResumeNonce = $resumeNonce;
+                        $lastCtrlState = $ctrlState;
+                        $lastRenderedKey = '';
+                        $editBackoffUntil = 0;
+                    }
                     $isPaused = $ctrlState === 'paused';
 
                     $text = $this->translator->get(
                         $isPaused ? 'add_counter_paused' : 'add_counter_running',
                         $lang,
                         [
+                            'processed' => $processed,
                             'added' => $added,
                             'total' => $totalCount,
                             'flood' => $floodCount,
                             'errors' => $errorCount,
                         ]
                     );
-                    if (!$isPaused && $countdown > 0 && $delaySeconds > 0) {
+                    if ($countdown > 0 && $delaySeconds > 0) {
                         $text .= $this->translator->get('add_counter_countdown_line', $lang, [
                             'countdown' => $countdown,
                             'delay' => $delaySeconds,

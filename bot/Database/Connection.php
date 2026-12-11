@@ -52,4 +52,47 @@ final class Connection
         $this->lastUsedAt = $now;
         return $this->pdo;
     }
+
+    public function reset(): void
+    {
+        $this->pdo = null;
+        $this->lastUsedAt = 0;
+    }
+
+    /**
+     * Executes a DB callback with one automatic reconnect retry when MySQL
+     * closes an idle connection (2006 gone away / 2013 lost connection).
+     *
+     * @template T
+     * @param callable(PDO): T $operation
+     * @return T
+     */
+    public function run(callable $operation): mixed
+    {
+        try {
+            return $operation($this->pdo());
+        } catch (Throwable $e) {
+            if (!$this->isDisconnectException($e)) {
+                throw $e;
+            }
+            $this->reset();
+            return $operation($this->pdo());
+        }
+    }
+
+    public static function isDisconnectException(Throwable $e): bool
+    {
+        $code = (string) $e->getCode();
+        $msg = strtolower($e->getMessage());
+
+        return $code === 'HY000' && (
+            str_contains($msg, '2006')
+            || str_contains($msg, '2013')
+            || str_contains($msg, 'gone away')
+            || str_contains($msg, 'lost connection')
+        ) || str_contains($msg, 'mysql server has gone away')
+          || str_contains($msg, 'lost connection to mysql server')
+          || str_contains($msg, 'packets out of order');
+    }
 }
+
