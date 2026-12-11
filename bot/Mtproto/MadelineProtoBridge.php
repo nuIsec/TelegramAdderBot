@@ -150,8 +150,28 @@ final class MadelineProtoBridge implements MtprotoClientInterface
             ];
         }
 
-        $users = $api->users->getUsers(id: [['_' => 'inputUserSelf']]);
-        $me = is_array($users) && is_array($users[0] ?? null) ? $users[0] : null;
+        // Retrieve current account profile via MadelineProto v8 wrapper methods (getSelf / getFullInfo)
+        // instead of raw users->getUsers (blocked in MadelineProto v8).
+        $me = $api->getSelf();
+        if (is_array($me) && !empty($me['id'])) {
+            try {
+                $full = $api->getFullInfo((int) $me['id']);
+                if (is_array($full['User'] ?? null) && !empty($full['User']['id'])) {
+                    $me = $full['User'];
+                }
+            } catch (RPCErrorException $e) {
+                $rpc = (string) $e->rpc;
+                if (
+                    str_contains($rpc, 'AUTH_KEY_')
+                    || str_contains($rpc, 'SESSION_')
+                    || str_contains($rpc, 'USER_DEACTIVATED')
+                ) {
+                    throw $e;
+                }
+            } catch (Throwable $e) {
+                // Keep $me from getSelf() since getAuthorizations() already confirmed live server auth
+            }
+        }
         if (!is_array($me) || empty($me['id'])) {
             return [
                 'authorized' => false,
@@ -176,7 +196,12 @@ final class MadelineProtoBridge implements MtprotoClientInterface
     {
         $api = $this->openAuthorizedClient($sessionPath);
         $peer = $this->resolveTargetPeer($api, $target);
-        $info = $api->getInfo($peer);
+        try {
+            $info = $api->getInfo($peer);
+        } catch (Throwable $e) {
+            $api->getDialogs();
+            $info = $api->getInfo($peer);
+        }
         $type = (string) ($info['type'] ?? '');
 
         $onProgress(0, 0, 0);
@@ -194,6 +219,7 @@ final class MadelineProtoBridge implements MtprotoClientInterface
         };
 
         $participantsRestricted = false;
+        $fallbackToPwrChat = false;
         $reportedTotal = 0;
 
         if (in_array($type, ['supergroup', 'channel'], true)) {
@@ -212,6 +238,12 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                 } catch (RPCErrorException $e) {
                     if ($this->isHiddenMembersError($e->rpc)) {
                         $participantsRestricted = true;
+                        break;
+                    }
+                    throw $e;
+                } catch (Throwable $e) {
+                    if (str_contains(strtolower($e->getMessage()), 'cannot use this method directly')) {
+                        $fallbackToPwrChat = true;
                         break;
                     }
                     throw $e;
@@ -249,30 +281,16 @@ final class MadelineProtoBridge implements MtprotoClientInterface
 
             // If channelParticipantsRecent was capped below reportedTotal (common in big supergroups),
             // sweep ChannelParticipantsSearch across alphanumeric queries like main.py option 2.
-            if (!$participantsRestricted && $reportedTotal > count($members) && count($members) >= 180) {
+            if (!$participantsRestricted && !$fallbackToPwrChat && $reportedTotal > count($members) && count($members) >= 180) {
                 $this->sweepParticipantsBySearch($api, $peer, $members, $seen, $reportedTotal, $reportProgress);
+            }
+
+            if ($fallbackToPwrChat) {
+                $participantsRestricted = !$this->extractViaPwrChat($api, $peer, $members, $seen, $reportProgress);
             }
         } else {
             // Basic group chat fallback via getPwrChat (mirrors Telethon iter_participants on Chat)
-            try {
-                $pwr = $api->getPwrChat($peer);
-                $participants = $pwr['participants'] ?? [];
-                $total = max(1, count($participants));
-
-                foreach ($participants as $entry) {
-                    $user = is_array($entry['user'] ?? null) ? $entry['user'] : $entry;
-                    if (is_array($user)) {
-                        $this->appendUsers($members, $seen, [$user]);
-                    }
-                    $reportProgress((int) floor((count($members) / $total) * 90), count($members), $total);
-                }
-            } catch (RPCErrorException $e) {
-                if ($this->isHiddenMembersError($e->rpc)) {
-                    $participantsRestricted = true;
-                } else {
-                    throw $e;
-                }
-            }
+            $participantsRestricted = !$this->extractViaPwrChat($api, $peer, $members, $seen, $reportProgress);
         }
 
         // Fallback: hidden-member scraping via message history senders (main.py option 3 / bd71zone.py option 13)
@@ -284,6 +302,43 @@ final class MadelineProtoBridge implements MtprotoClientInterface
         $onProgress(100, count($members), count($members));
 
         return $members;
+    }
+
+    /**
+     * Extracts participants using MadelineProto's getPwrChat() wrapper.
+     * Returns false when member list is hidden/restricted so history scraping can run.
+     *
+     * @param array<int, array<string, mixed>> $members
+     * @param array<int, bool> $seen
+     * @param callable(int, int, int): void $reportProgress
+     */
+    private function extractViaPwrChat(
+        API $api,
+        mixed $peer,
+        array &$members,
+        array &$seen,
+        callable $reportProgress
+    ): bool {
+        try {
+            $pwr = $api->getPwrChat($peer);
+            $participants = is_array($pwr['participants'] ?? null) ? $pwr['participants'] : [];
+            $total = max(1, count($participants));
+
+            foreach ($participants as $entry) {
+                $user = is_array($entry['user'] ?? null) ? $entry['user'] : $entry;
+                if (is_array($user)) {
+                    $this->appendUsers($members, $seen, [$user]);
+                }
+                $reportProgress((int) floor((count($members) / $total) * 90), count($members), $total);
+            }
+
+            return $participants !== [];
+        } catch (RPCErrorException $e) {
+            if ($this->isHiddenMembersError($e->rpc)) {
+                return false;
+            }
+            throw $e;
+        }
     }
 
     public function addMembers(
@@ -743,20 +798,6 @@ final class MadelineProtoBridge implements MtprotoClientInterface
         }
 
         try {
-            $resolved = $api->contacts->resolveUsername(username: $clean);
-            $users = is_array($resolved['users'] ?? null) ? $resolved['users'] : [];
-            if (is_array($users[0] ?? null) && !empty($users[0]['id']) && isset($users[0]['access_hash'])) {
-                return [
-                    '_' => 'inputUser',
-                    'user_id' => (int) $users[0]['id'],
-                    'access_hash' => (int) $users[0]['access_hash'],
-                ];
-            }
-        } catch (Throwable $e) {
-            // Fall through to getInfo
-        }
-
-        try {
             $userInfo = $api->getInfo('@' . $clean);
             $resolvedId = (int) ($userInfo['User']['id'] ?? 0);
             $resolvedHash = $userInfo['User']['access_hash'] ?? null;
@@ -767,10 +808,25 @@ final class MadelineProtoBridge implements MtprotoClientInterface
                     'access_hash' => (int) $resolvedHash,
                 ];
             }
-            return '@' . $clean;
         } catch (Throwable $e) {
-            return '@' . $clean;
+            // Fall through to resolveUsername
         }
+
+        try {
+            $resolved = $api->contacts->resolveUsername(username: $clean);
+            $users = is_array($resolved['users'] ?? null) ? $resolved['users'] : [];
+            if (is_array($users[0] ?? null) && !empty($users[0]['id']) && isset($users[0]['access_hash'])) {
+                return [
+                    '_' => 'inputUser',
+                    'user_id' => (int) $users[0]['id'],
+                    'access_hash' => (int) $users[0]['access_hash'],
+                ];
+            }
+        } catch (Throwable $e) {
+            // Return username string fallback below
+        }
+
+        return '@' . $clean;
     }
 
     private function ensureJoinedTarget(API $api, mixed $peer): void
